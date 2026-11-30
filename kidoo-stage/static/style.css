@@ -1,0 +1,62 @@
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: "Fredoka", "Quicksand", system-ui, sans-serif;
+  background: linear-gradient(#bfe6ff 0%, #e8f7d4 55%, #7cc07a 100%);
+  color: #23402a;
+  user-select: none; -webkit-user-select: none;
+  overscroll-behavior: none;
+}
+.hidden { display: none !important; }
+.screen { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; }
+
+.card { background: #fffdf6; border-radius: 28px; padding: 24px; width: 100%; max-width: 420px;
+        box-shadow: 0 8px 24px rgba(0,0,0,.12); text-align: center; }
+h1 { margin: 0 0 8px; font-size: 2rem; }
+h2 { margin: 8px 0; }
+.grownup { font-size: 1rem; color: #4a5a4c; }
+.small { font-size: .8rem; color: #6b776d; }
+.msg { color: #b23a3a; min-height: 1.2em; }
+label { display: block; text-align: left; margin: 12px 0; font-weight: 600; }
+input { width: 100%; padding: 12px; font-size: 1.1rem; border-radius: 14px; border: 2px solid #cfe3c6; margin-top: 6px; font-family: inherit; }
+
+.ages { display: flex; gap: 12px; margin: 12px 0; }
+.age { flex: 1; padding: 16px; font-size: 1.2rem; border-radius: 18px; border: 3px solid #cfe3c6; background: #fff; font-family: inherit; }
+.age.selected { border-color: #2f6b3a; background: #e6f5df; }
+
+.big-btn { width: 100%; padding: 18px; font-size: 1.4rem; border: 0; border-radius: 20px; background: #2f6b3a; color: #fff; font-family: inherit; margin-top: 8px; }
+.big-btn:disabled { background: #a9bfa9; }
+.tiny-btn { border: 0; background: rgba(255,255,255,.6); border-radius: 12px; padding: 6px 10px; font-family: inherit; }
+
+/* Practice screen */
+#practice { justify-content: space-between; padding-top: 8px; }
+.topbar { width: 100%; max-width: 480px; display: flex; justify-content: space-between; align-items: center; font-size: 1rem; }
+.forest { width: 100%; max-width: 480px; text-align: center; }
+.audience { font-size: 3.2rem; display: flex; justify-content: center; gap: 6px; }
+.animal { display: inline-block; transition: transform .2s; }
+.animal.bounce { animation: bounce .6s infinite; }
+.logs { font-size: 2.4rem; margin-top: -14px; letter-spacing: 2px; }
+.coach-row { display: flex; align-items: flex-end; gap: 10px; margin-top: 18px; }
+.coach { font-size: 4.2rem; }
+.coach.talking { animation: bob .5s infinite; }
+.bubble { flex: 1; background: #fff; border-radius: 22px 22px 22px 4px; padding: 14px 16px; font-size: 1.25rem; line-height: 1.35; text-align: left;
+          box-shadow: 0 4px 12px rgba(0,0,0,.1); min-height: 64px; }
+.bubble.friend { background: #ffeef6; border-radius: 22px 22px 4px 22px; }
+
+.talk-area { text-align: center; padding-bottom: 24px; }
+.mic { width: 150px; height: 150px; border-radius: 50%; border: 0; font-size: 4rem; background: #ffb547; color: #fff;
+       box-shadow: 0 10px 0 #d98b1f, 0 14px 24px rgba(0,0,0,.2); touch-action: none; }
+.mic:disabled { background: #d9cfc0; box-shadow: 0 10px 0 #b9ad9c; }
+.mic.recording { background: #ff6b6b; box-shadow: 0 4px 0 #c94a4a; transform: translateY(6px); animation: pulse 1s infinite; }
+.mic-hint { font-size: 1.3rem; margin: 18px 0 4px; }
+.heard { font-size: .9rem; color: #4a5a4c; min-height: 1.2em; }
+
+.stars { font-size: 3rem; }
+.grownup-box { text-align: left; background: #f3f8ef; border-radius: 18px; padding: 12px 16px; margin: 12px 0; }
+.grownup-box h3 { margin: 4px 0 8px; }
+.grownup-box ul { padding-left: 20px; margin: 4px 0; }
+.calm { background: #fbf7ff; }
+
+@keyframes bounce { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+@keyframes bob { 0%,100% { transform: rotate(0); } 50% { transform: rotate(-6deg); } }
+@keyframes pulse { 0%,100% { filter: brightness(1); } 50% { filter: brightness(1.15); } }

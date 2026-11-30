@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#2f6b3a">
+  <title>Kidoo Stage</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 1. Grown-up setup -->
+<section id="setup" class="screen">
+  <div class="card">
+    <h1>🦉 Kidoo Stage</h1>
+    <p class="grownup">For grown-ups: enter the password, choose the child's age, then hand over the phone.</p>
+    <label>Password <input id="pw" type="password" autocomplete="off"></label>
+    <div class="ages">
+      <button class="age" data-age="5">5 years</button>
+      <button class="age" data-age="7">7 years</button>
+    </div>
+    <p id="setup-msg" class="msg"></p>
+    <button id="start" class="big-btn" disabled>▶ Start</button>
+    <p class="small">Sessions last up to 10 minutes. Nothing your child says is saved.</p>
+  </div>
+</section>
+
+<!-- 2. Practice -->
+<section id="practice" class="screen hidden">
+  <div class="topbar">
+    <span id="timer">10:00</span>
+    <button id="grownup-exit" class="tiny-btn" title="Grown-ups: press and hold">🔒 hold</button>
+  </div>
+
+  <div class="forest">
+    <div class="audience">
+      <span class="animal">🦊</span><span class="animal" id="pip">🐰</span><span class="animal">🐻</span><span class="animal">🦔</span>
+    </div>
+    <div class="logs">🪵🪵🪵🪵</div>
+    <div class="coach-row">
+      <span id="hoot" class="coach">🦉</span>
+      <div id="bubble" class="bubble">…</div>
+    </div>
+  </div>
+
+  <div class="talk-area">
+    <button id="mic" class="mic" disabled aria-label="Hold to talk">🎤</button>
+    <p id="mic-hint" class="mic-hint">Hold to talk</p>
+    <p id="heard" class="heard"></p>
+  </div>
+</section>
+
+<!-- 3. Finished -->
+<section id="done" class="screen hidden">
+  <div class="card">
+    <div class="stars">🌟🌟🌟</div>
+    <h2>Brilliant job!</h2>
+    <div class="grownup-box">
+      <h3>For grown-ups</h3>
+      <p><b>Topic:</b> <span id="sum-topic"></span></p>
+      <p><b>Your child said:</b></p>
+      <ul id="sum-said"></ul>
+      <p><b>Real-life mission:</b> <span id="sum-mission"></span></p>
+      <p class="small">This summary is only on this screen. It is not saved anywhere.</p>
+    </div>
+    <button id="again" class="big-btn">↻ Practise again</button>
+  </div>
+</section>
+
+<!-- 4. Needs a grown-up -->
+<section id="parent" class="screen hidden">
+  <div class="card calm">
+    <h2>🤍 Time to talk with a grown-up</h2>
+    <p class="grownup">Your child said something that may mean they are upset, hurt, or worried. The practice has stopped. Please sit with them and talk gently.</p>
+    <p class="grownup" id="parent-said"></p>
+    <p class="small">If you think a child is in danger, call 000. Kids Helpline (5–25 years): 1800 55 1800.</p>
+    <button id="parent-ok" class="big-btn">OK</button>
+  </div>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>

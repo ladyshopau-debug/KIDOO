@@ -1,0 +1,100 @@
+"""Kidoo Stage — web server. Run: uvicorn app.main:app --host 0.0.0.0 --port 7860"""
+import asyncio
+import hmac
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, engine, tts
+from . import llm
+
+app = FastAPI(title="Kidoo Stage", docs_url=None, redoc_url=None)
+SESSIONS: dict = {}          # in memory only — gone when the session ends or the Space restarts
+MAX_AUDIO_BYTES = 2_000_000  # ~1 minute of compressed speech
+
+
+def check_password(pw: str | None):
+    if not config.APP_PASSWORD:
+        raise HTTPException(503, "APP_PASSWORD is not set on the server.")
+    if not pw or not hmac.compare_digest(pw, config.APP_PASSWORD):
+        raise HTTPException(401, "Wrong password")
+
+
+def cleanup():
+    cutoff = time.time() - (config.SESSION_MINUTES + 20) * 60
+    for sid in [k for k, s in SESSIONS.items() if s.started < cutoff]:
+        SESSIONS.pop(sid, None)
+
+
+async def with_audio(lines: list) -> list:
+    async def one(l):
+        try:
+            l["audio"] = await tts.speak(l["text"], l["speaker"])
+        except Exception:
+            l["audio"] = None  # the app still shows the text
+        return l
+    return list(await asyncio.gather(*(one(l) for l in lines)))
+
+
+def payload(s, lines, heard=None):
+    out = {"session_id": s.id, "lines": lines, "heard": heard, "ended": s.ended,
+           "stage": s.stage.key, "seconds_left": max(0, int(config.SESSION_MINUTES * 60 - (time.time() - s.started)))}
+    if s.ended:
+        out["summary"] = engine.parent_summary(s)
+    return out
+
+
+class StartReq(BaseModel):
+    age: int
+
+
+@app.post("/api/check")
+def check(x_app_password: str | None = Header(None)):
+    check_password(x_app_password)
+    return {"ok": True}
+
+
+@app.post("/api/start")
+async def start(req: StartReq, x_app_password: str | None = Header(None)):
+    check_password(x_app_password)
+    cleanup()
+    s, lines = engine.new_session(req.age)
+    SESSIONS[s.id] = s
+    return payload(s, await with_audio(lines))
+
+
+@app.post("/api/turn")
+async def turn(session_id: str = Form(...), audio: UploadFile = File(...),
+               x_app_password: str | None = Header(None)):
+    check_password(x_app_password)
+    s = SESSIONS.get(session_id)
+    if not s:
+        raise HTTPException(404, "Session expired. Please start again.")
+    data = await audio.read()
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "Recording too long")
+    try:
+        heard = await run_in_threadpool(llm.transcribe, data, audio.filename or "speech.webm")
+    except Exception:
+        heard = ""
+    finally:
+        del data  # audio is never stored
+    lines = await run_in_threadpool(engine.handle_turn, s, heard)
+    out = payload(s, await with_audio(lines), heard)
+    if s.ended:
+        SESSIONS.pop(s.id, None)
+    return out
+
+
+@app.post("/api/end")
+def end(session_id: str = Form(...), x_app_password: str | None = Header(None)):
+    check_password(x_app_password)
+    SESSIONS.pop(session_id, None)
+    return {"ok": True}
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).parent.parent / "static", html=True), name="static")
