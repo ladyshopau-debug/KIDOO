@@ -2,6 +2,7 @@
 
 Pure logic (no web, no audio) so it can be tested without network.
 """
+import logging
 import re
 import time
 import uuid
@@ -14,6 +15,7 @@ from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DIST
                        friend_question_prompt, feedback_prompt)
 
 llm = llm_module  # replaced by a fake in tests
+log = logging.getLogger("kidoo")
 _pool = ThreadPoolExecutor(max_workers=8)
 
 
@@ -46,7 +48,7 @@ def _clean_topic(raw: str) -> str:
 def _classify(s: Session, text: str) -> str:
     try:
         r = llm.chat_json(safety.CLASSIFIER_PROMPT.format(age=s.age, stage_goal=s.stage.goal),
-                          f'Child said: "{text}"', temperature=0.0)
+                          f'Child said: "{text}"', temperature=0.0, fast=True)
         cat = r.get("category", "on_task")
         return cat if cat in {"on_task", "off_topic", "unsafe", "distress"} else "on_task"
     except Exception:
@@ -61,7 +63,12 @@ def _generate(s: Session) -> dict:
 
 
 def _safe(text, s: Session, fallback: str, limit=None) -> str:
-    return text if safety.output_ok(text, s.age, limit) else fallback
+    safe, reason = safety.check_output(str(text or ""), s.age, limit)
+    if safe is None:
+        # Logged without any of the child's words — just why a backup line was used.
+        log.info("backup line used: stage=%s reason=%s", s.stage.key, reason)
+        return fallback
+    return safe
 
 
 def _say(s: Session, speaker: str, text: str, event=None):
@@ -117,6 +124,7 @@ def handle_turn(s: Session, child_text: str) -> list:
     f_cat = _pool.submit(_classify, s, text)
     f_reply = _pool.submit(_generate, s)
     cat = f_cat.result()
+    log.info("turn: stage=%s turn=%d category=%s", st.key, s.turns_in_stage, cat)
 
     if cat == "distress":
         _end(s, "parent_needed")
@@ -144,7 +152,9 @@ def handle_turn(s: Session, child_text: str) -> list:
 
 
 def parent_summary(s: Session) -> dict:
+    who = {"child": "Kid", COACH: "Hoot", FRIEND: "Pip"}
     return {
+        "conversation": [f"{who.get(sp, sp)}: {t}" for sp, t in s.transcript],
         "topic": s.topic,
         "child_said": [t for sp, t in s.transcript if sp == "child"],
         "mission": s.mission,

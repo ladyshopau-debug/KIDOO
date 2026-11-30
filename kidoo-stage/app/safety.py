@@ -60,16 +60,37 @@ def max_words(age: int) -> int:
     return 40 if age <= 5 else 55
 
 
-def output_ok(text: str, age: int, limit: int | None = None) -> bool:
+def check_output(text: str, age: int, limit: int | None = None) -> tuple[str | None, str]:
+    """Returns (safe_text, reason). safe_text is None if the line must be replaced.
+    Too-long lines are trimmed at a sentence boundary instead of being thrown away."""
     if not text or not text.strip():
-        return False
+        return None, "empty"
     t = text.lower()
     if any(re.search(p, t) for p in BANNED_OUTPUT):
-        return False
-    if len(text.split()) > (limit or max_words(age)):
-        return False
-    # English only for this scenario: reject text that is mostly non-Latin script.
+        return None, "banned_phrase"
     non_latin = sum(1 for c in text if ord(c) > 0x024F)
     if non_latin > len(text) * 0.2:
-        return False
-    return True
+        return None, "not_english"
+    return fit_length(text.strip(), limit or max_words(age)), "ok"
+
+
+def fit_length(text: str, limit: int) -> str:
+    if len(text.split()) <= limit:
+        return text
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    out, n = [], 0
+    for sent in sentences:
+        w = len(sent.split())
+        if n + w > limit:
+            break
+        out.append(sent)
+        n += w
+    if out:
+        return " ".join(out)
+    return " ".join(text.split()[:limit]).rstrip(",;:") + "..."
+
+
+def output_ok(text: str, age: int, limit: int | None = None) -> bool:
+    """True only if the line passes as-is (used in tests)."""
+    safe, reason = check_output(text, age, limit)
+    return reason == "ok" and safe == text.strip()

@@ -1,6 +1,7 @@
 """Kidoo Stage — web server. Run: uvicorn app.main:app --host 0.0.0.0 --port 7860"""
 import asyncio
 import hmac
+import logging
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 from . import config, engine, tts
 from . import llm
 
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 app = FastAPI(title="Kidoo Stage", docs_url=None, redoc_url=None)
 SESSIONS: dict = {}          # in memory only — gone when the session ends or the Space restarts
 MAX_AUDIO_BYTES = 2_000_000  # ~1 minute of compressed speech
@@ -90,11 +92,42 @@ async def turn(session_id: str = Form(...), audio: UploadFile = File(...),
     return out
 
 
+class TextTurn(BaseModel):
+    session_id: str
+    text: str
+
+
+@app.get("/api/config")
+def get_config():
+    return {"text_test_mode": config.TEXT_TEST_MODE}
+
+
+@app.post("/api/turn_text")
+async def turn_text(req: TextTurn, x_app_password: str | None = Header(None)):
+    """Grown-up test mode: type instead of talking (same cage, same flow)."""
+    check_password(x_app_password)
+    if not config.TEXT_TEST_MODE:
+        raise HTTPException(403, "Text test mode is off")
+    s = SESSIONS.get(req.session_id)
+    if not s:
+        raise HTTPException(404, "Session expired. Please start again.")
+    text = req.text.strip()[:500]
+    lines = await run_in_threadpool(engine.handle_turn, s, text)
+    out = payload(s, await with_audio(lines), text)
+    if s.ended:
+        SESSIONS.pop(s.id, None)
+    return out
+
+
 @app.post("/api/end")
 def end(session_id: str = Form(...), x_app_password: str | None = Header(None)):
+    """Grown-up exit. Returns the conversation so far for the parent screen, then forgets it."""
     check_password(x_app_password)
-    SESSIONS.pop(session_id, None)
-    return {"ok": True}
+    s = SESSIONS.pop(session_id, None)
+    if not s:
+        return {"ok": True}
+    s.end_reason = s.end_reason or "stopped"
+    return {"ok": True, "summary": engine.parent_summary(s)}
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent.parent / "static", html=True), name="static")

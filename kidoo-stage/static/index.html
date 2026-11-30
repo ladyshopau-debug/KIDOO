@@ -23,6 +23,7 @@
       <button class="age" data-age="5">5 years</button>
       <button class="age" data-age="7">7 years</button>
     </div>
+    <label id="typing-wrap" class="check hidden"><input id="typing" type="checkbox"> Grown-up test: type instead of talking</label>
     <p id="setup-msg" class="msg"></p>
     <button id="start" class="big-btn" disabled>▶ Start</button>
     <p class="small">Sessions last up to 10 minutes. Nothing your child says is saved.</p>
@@ -51,6 +52,10 @@
     <button id="mic" class="mic" disabled aria-label="Hold to talk">🎤</button>
     <p id="mic-hint" class="mic-hint">Hold to talk</p>
     <p id="heard" class="heard"></p>
+    <form id="type-form" class="type-form hidden">
+      <input id="type-text" type="text" placeholder="Type what the child would say…" autocomplete="off">
+      <button id="type-send" type="submit">Send</button>
+    </form>
   </div>
 </section>
 
@@ -62,9 +67,10 @@
     <div class="grownup-box">
       <h3>For grown-ups</h3>
       <p><b>Topic:</b> <span id="sum-topic"></span></p>
-      <p><b>Your child said:</b></p>
-      <ul id="sum-said"></ul>
       <p><b>Real-life mission:</b> <span id="sum-mission"></span></p>
+      <p><b>The whole conversation:</b></p>
+      <div id="sum-conv" class="conv"></div>
+      <button id="copy-conv" class="tiny-btn">📋 Copy conversation</button> <span id="copy-msg" class="small"></span>
       <p class="small">This summary is only on this screen. It is not saved anywhere.</p>
     </div>
     <button id="again" class="big-btn">↻ Practise again</button>

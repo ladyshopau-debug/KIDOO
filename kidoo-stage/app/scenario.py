@@ -114,7 +114,7 @@ class Session:
         return self.stages[self.stage_index]
 
 
-def recent_dialogue(s: Session, n: int = 6) -> str:
+def recent_dialogue(s: Session, n: int = 14) -> str:
     who = {"child": "Kid", COACH: "Hoot", FRIEND: "Pip"}
     return "\n".join(f"{who.get(sp, sp)}: {t}" for sp, t in s.transcript[-n:])
 

@@ -31,6 +31,12 @@
   $("pw").oninput = refreshStart;
   refreshStart();
 
+  // Grown-up test mode (type instead of talk) — only if the server allows it.
+  let typing = false;
+  fetch("/api/config").then((r) => r.json()).then((c) => {
+    if (c.text_test_mode) $("typing-wrap").classList.remove("hidden");
+  }).catch(() => {});
+
   async function api(path, opts = {}) {
     const res = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), "X-App-Password": password } });
     if (!res.ok) {
@@ -45,14 +51,18 @@
     password = $("pw").value.trim();
     $("setup-msg").textContent = "";
     $("start").disabled = true;
+    typing = $("typing").checked;
     try {
-      await ensureMic();
+      if (!typing) await ensureMic();
       const data = await api("/api/start", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ age }),
       });
       store.set("kidoo_pw", password);
       store.set("kidoo_age", String(age));
       sessionId = data.session_id;
+      $("type-form").classList.toggle("hidden", !typing);
+      $("mic").classList.toggle("hidden", typing);
+      $("mic-hint").classList.toggle("hidden", typing);
       show("practice");
       startTimer(data.seconds_left);
       await handleResponse(data);
@@ -83,13 +93,34 @@
 
   async function endSession() {
     clearInterval(timerHandle);
+    let summary = null;
     if (sessionId) {
       const f = new FormData(); f.append("session_id", sessionId);
-      api("/api/end", { method: "POST", body: f }).catch(() => {});
+      try { summary = (await api("/api/end", { method: "POST", body: f })).summary; } catch {}
     }
     sessionId = null;
-    show("setup");
+    if (summary) showDone(summary); else show("setup");
   }
+
+  // Typed turns (grown-up test mode)
+  $("type-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const text = $("type-text").value.trim();
+    if (!text || busy || !sessionId) return;
+    $("type-text").value = "";
+    setBusy(true, "🦉 Thinking…");
+    try {
+      const data = await api("/api/turn_text", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, text }),
+      });
+      $("heard").textContent = `“${text}”`;
+      await handleResponse(data);
+    } catch (err) {
+      $("bubble").textContent = err.message;
+      setBusy(false);
+    }
+  };
 
   // ---------- Microphone (push-to-talk) ----------
   let stream = null, recorder = null, chunks = [], recStart = 0;
@@ -155,9 +186,29 @@
     }
   }
 
+  function showDone(sum) {
+    $("sum-topic").textContent = sum.topic || "—";
+    $("sum-mission").textContent = sum.mission || "—";
+    $("sum-conv").innerHTML = "";
+    (sum.conversation || []).forEach((t) => { const p = document.createElement("p"); p.textContent = t; $("sum-conv").appendChild(p); });
+    $("copy-msg").textContent = "";
+    show("done");
+  }
+
+  $("copy-conv").onclick = async () => {
+    const text = Array.from($("sum-conv").children).map((p) => p.textContent).join("\n");
+    try { await navigator.clipboard.writeText(text); $("copy-msg").textContent = "Copied ✓"; }
+    catch {
+      const r = document.createRange(); r.selectNodeContents($("sum-conv"));
+      const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      $("copy-msg").textContent = "Selected — press copy";
+    }
+  };
+
   function setBusy(b, hint) {
     busy = b;
     mic.disabled = b;
+    $("type-send").disabled = b;
     $("mic-hint").textContent = hint || (b ? "Listen…" : "Hold to talk");
   }
 
@@ -177,11 +228,7 @@
           ? "Last thing they said: “" + sum.child_said[sum.child_said.length - 1] + "”" : "";
         show("parent");
       } else {
-        $("sum-topic").textContent = sum.topic || "—";
-        $("sum-said").innerHTML = "";
-        (sum.child_said || []).forEach((t) => { const li = document.createElement("li"); li.textContent = t; $("sum-said").appendChild(li); });
-        $("sum-mission").textContent = sum.mission || "—";
-        show("done");
+        showDone(sum);
       }
       setBusy(false);
       return;
