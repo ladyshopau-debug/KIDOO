@@ -130,4 +130,13 @@ def end(session_id: str = Form(...), x_app_password: str | None = Header(None)):
     return {"ok": True, "summary": engine.parent_summary(s)}
 
 
+@app.middleware("http")
+async def no_stale_files(request, call_next):
+    # Always check for a newer index.html / app.js, so phones never mix old and new files.
+    resp = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 app.mount("/", StaticFiles(directory=Path(__file__).parent.parent / "static", html=True), name="static")

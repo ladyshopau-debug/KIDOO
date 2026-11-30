@@ -1,6 +1,8 @@
 // Kidoo Stage — client. Push-to-talk, plays the coach/friend lines, shows grown-up screens.
 (() => {
-  const $ = (id) => document.getElementById(id);
+  // Returns a harmless dummy if an element is missing (e.g. an old cached page), instead of crashing.
+  const dummy = () => { const d = document.createElement("div"); return d; };
+  const $ = (id) => document.getElementById(id) || dummy();
   const screens = ["setup", "practice", "done", "parent"];
   const show = (id) => screens.forEach((s) => $(s).classList.toggle("hidden", s !== id));
 
@@ -238,7 +240,9 @@
 
   function playLine(l) {
     const isFriend = l.speaker === "friend";
-    $("bubble").textContent = (isFriend ? "🐰 " : "") + l.text;
+    const whisper = l.event === "whisper";
+    $("bubble").textContent = (isFriend ? "🐰 " : whisper ? "🤫 " : "") + l.text;
+    $("bubble").classList.toggle("whisper", whisper);
     $("bubble").classList.toggle("friend", isFriend);
     $("hoot").classList.toggle("talking", !isFriend);
     $("pip").classList.toggle("bounce", isFriend);

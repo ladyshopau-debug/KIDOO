@@ -68,3 +68,4 @@ input { width: 100%; padding: 12px; font-size: 1.1rem; border-radius: 14px; bord
 .type-form button { border: 0; border-radius: 14px; padding: 0 16px; background: #2f6b3a; color: #fff; font-family: inherit; font-size: 1rem; }
 .conv { max-height: 40vh; overflow-y: auto; background: #fff; border-radius: 12px; padding: 8px 10px; font-size: .9rem; line-height: 1.4; user-select: text; -webkit-user-select: text; }
 .conv p { margin: 4px 0; }
+.bubble.whisper { background: #f1ecff; font-style: italic; }

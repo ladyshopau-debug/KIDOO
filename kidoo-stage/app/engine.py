@@ -11,8 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from . import config, safety
 from . import llm as llm_module
 from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE,
-                       RETRY_LINE, TIME_UP_LINE, PERSONA, Session, step_prompt, max_turns,
-                       friend_question_prompt, feedback_prompt)
+                       RETRY_LINE, TIME_UP_LINE, TIP_GAP, PIP_PERSONA, HOOT_PERSONA, Session, max_turns,
+                       min_turns, peer_prompt, hoot_step_prompt, friend_question_prompt, feedback_prompt)
 
 llm = llm_module  # replaced by a fake in tests
 log = logging.getLogger("kidoo")
@@ -26,13 +26,19 @@ def line(speaker, text, event=None):
 def new_session(age: int) -> tuple[Session, list]:
     age = 5 if age <= 5 else 7
     s = Session(id=uuid.uuid4().hex, age=age, started=time.time())
-    first = s.stage.opener
-    s.transcript.append((COACH, first))
-    return s, [line(COACH, first)]
+    out = []
+    for speaker, text in s.stage.opener:
+        s.transcript.append((speaker, text))
+        out.append(line(speaker, text))
+    return s, out
 
 
-def _persona(s: Session) -> str:
-    return PERSONA.format(age=s.age, max_words=safety.max_words(s.age))
+def _hoot(s: Session) -> str:
+    return HOOT_PERSONA.format(age=s.age, max_words=safety.max_words(s.age))
+
+
+def _pip(s: Session) -> str:
+    return PIP_PERSONA.format(age=s.age)
 
 
 def _end(s: Session, reason: str):
@@ -57,7 +63,9 @@ def _classify(s: Session, text: str) -> str:
 
 def _generate(s: Session) -> dict:
     try:
-        return llm.chat_json(_persona(s), step_prompt(s), temperature=0.8)
+        if s.stage.key == "peer":
+            return llm.chat_json(_pip(s), peer_prompt(s), temperature=0.9)
+        return llm.chat_json(_hoot(s), hoot_step_prompt(s), temperature=0.8)
     except Exception:
         return {}
 
@@ -82,21 +90,21 @@ def _enter_next_stage(s: Session) -> list:
     st = s.stage
     if st.key == "question":
         try:
-            q = llm.chat_json("You write one short line for a children's game.", friend_question_prompt(s)).get("say", "")
+            q = llm.chat_json(_pip(s), friend_question_prompt(s), temperature=0.9).get("say", "")
         except Exception:
             q = ""
-        return [_say(s, FRIEND, _safe(q, s, "Whoa, that's so cool! What's your favourite part?", limit=22))]
+        return [_say(s, FRIEND, _safe(q, s, "Whoa, that was so cool! What's your favourite part?", limit=24))]
     if st.key == "feedback":
         try:
-            r = llm.chat_json(_persona(s), feedback_prompt(s), temperature=0.7)
+            r = llm.chat_json(_hoot(s), feedback_prompt(s), temperature=0.7)
         except Exception:
             r = {}
-        fb = _safe(r.get("say", ""), s, FALLBACK["feedback"], limit=60)
-        mission = r.get("mission") or f"Tell someone at school about {s.topic or 'it'} this week."
-        s.mission = mission[:140]
+        fb = _safe(r.get("say", ""), s, FALLBACK["feedback"], limit=65)
+        mission = r.get("mission") or f"Start a chat with someone at school about {s.topic or 'something you love'}."
+        s.mission = str(mission)[:160]
         _end(s, "finished")
         return [_say(s, COACH, fb, event="end")]
-    return [_say(s, st.opener_speaker, st.opener.format(topic=s.topic or "that"))]
+    return [_say(s, sp, txt.format(topic=s.topic or "that")) for sp, txt in st.opener]
 
 
 def handle_turn(s: Session, child_text: str) -> list:
@@ -112,6 +120,7 @@ def handle_turn(s: Session, child_text: str) -> list:
 
     s.transcript.append(("child", text))
     s.turns_in_stage += 1
+    s.total_turns += 1
     st = s.stage
     cap = max_turns(st, s.age)
 
@@ -138,13 +147,28 @@ def handle_turn(s: Session, child_text: str) -> list:
         return out
 
     r = f_reply.result()
-    limit = 30 if st.key in ("stage", "question") else None
-    say = _safe(str(r.get("say", "")), s, FALLBACK[st.key], limit)
-    wants_advance = bool(r.get("advance")) and s.turns_in_stage >= st.min_turns
-    advance = wants_advance or st.key in ("stage", "question") or s.turns_in_stage >= cap
-    if st.key == "chat" and advance:
-        s.topic = _clean_topic(r.get("topic") or s.topic or text)
 
+    if st.key == "peer":
+        pip = _safe(r.get("pip_say", ""), s, FALLBACK["peer"], limit=30)
+        ready = bool(r.get("ready")) and s.turns_in_stage >= min_turns(st, s.age)
+        advance = ready or s.turns_in_stage >= cap
+        out = [_say(s, FRIEND, pip)]
+        tip = r.get("hoot_tip")
+        if (not advance and tip and str(tip).lower() != "null"
+                and s.total_turns - s.last_tip_turn >= TIP_GAP):
+            safe_tip, _ = safety.check_output(str(tip), s.age, 22)
+            if safe_tip:
+                out.append(_say(s, COACH, safe_tip, event="whisper"))
+                s.last_tip_turn = s.total_turns
+        if advance:
+            s.topic = _clean_topic(r.get("topic") or s.topic or text)
+            out += _enter_next_stage(s)
+        return out
+
+    limit = 30 if st.key in ("stage", "question") else None
+    say = _safe(r.get("say", ""), s, FALLBACK[st.key], limit)
+    advance = (bool(r.get("advance")) and s.turns_in_stage >= min_turns(st, s.age)) \
+        or st.key in ("stage", "question") or s.turns_in_stage >= cap
     out = [_say(s, COACH, say, event="clap" if st.key == "stage" else None)]
     if advance:
         out += _enter_next_stage(s)
