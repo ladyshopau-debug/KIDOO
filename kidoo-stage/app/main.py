@@ -27,15 +27,15 @@ def check_password(pw: str | None):
 
 
 def cleanup():
-    cutoff = time.time() - (config.SESSION_MINUTES + 20) * 60
+    cutoff = time.time() - (config.SESSION_MINUTES_7 + 20) * 60
     for sid in [k for k, s in SESSIONS.items() if s.started < cutoff]:
         SESSIONS.pop(sid, None)
 
 
-async def with_audio(lines: list) -> list:
+async def with_audio(lines: list, age: int = 7) -> list:
     async def one(l):
         try:
-            l["audio"] = await tts.speak(l["text"], l["speaker"])
+            l["audio"] = await tts.speak(l["text"], l["speaker"], age)
         except Exception:
             l["audio"] = None  # the app still shows the text
         return l
@@ -44,7 +44,7 @@ async def with_audio(lines: list) -> list:
 
 def payload(s, lines, heard=None):
     out = {"session_id": s.id, "lines": lines, "heard": heard, "ended": s.ended,
-           "stage": s.stage.key, "seconds_left": max(0, int(config.SESSION_MINUTES * 60 - (time.time() - s.started)))}
+           "stage": s.stage.key, "seconds_left": max(0, int(config.session_minutes(s.age) * 60 - (time.time() - s.started)))}
     if s.ended:
         out["summary"] = engine.parent_summary(s)
     return out
@@ -66,7 +66,7 @@ async def start(req: StartReq, x_app_password: str | None = Header(None)):
     cleanup()
     s, lines = engine.new_session(req.age)
     SESSIONS[s.id] = s
-    return payload(s, await with_audio(lines))
+    return payload(s, await with_audio(lines, s.age))
 
 
 @app.post("/api/turn")
@@ -86,7 +86,7 @@ async def turn(session_id: str = Form(...), audio: UploadFile = File(...),
     finally:
         del data  # audio is never stored
     lines = await run_in_threadpool(engine.handle_turn, s, heard)
-    out = payload(s, await with_audio(lines), heard)
+    out = payload(s, await with_audio(lines, s.age), heard)
     if s.ended:
         SESSIONS.pop(s.id, None)
     return out
@@ -113,7 +113,7 @@ async def turn_text(req: TextTurn, x_app_password: str | None = Header(None)):
         raise HTTPException(404, "Session expired. Please start again.")
     text = req.text.strip()[:500]
     lines = await run_in_threadpool(engine.handle_turn, s, text)
-    out = payload(s, await with_audio(lines), text)
+    out = payload(s, await with_audio(lines, s.age), text)
     if s.ended:
         SESSIONS.pop(s.id, None)
     return out

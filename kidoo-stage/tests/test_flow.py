@@ -12,23 +12,23 @@ from app.scenario import max_turns
 class FakeLLM:
     def __init__(self):
         self.category = "on_task"
-        self.pip = "No way, dinosaurs are my favourite too! I like the Stegosaurus."
-        self.tip = "Psst, try asking Pip a question back!"
-        self.ready = True
+        self.lines = [{"who": "pip", "say": "Cool name, Archie! Do you go to kinder or school?"}]
+        self.done = True
         self.topic = "dinosaurs"
-        self.say = "Love that opening. What's one cool fact you'd add?"
+        self.name = "Archie"
+        self.say = "Love that start. What's one cool thing you'll tell them?"
         self.advance = True
 
     def chat_json(self, system, user, temperature=0.6, fast=False):
         if "Label the child's words" in system:
             return {"category": self.category}
-        if "Write Pip's next line" in user:
-            return {"pip_say": self.pip, "hoot_tip": self.tip, "ready": self.ready, "topic": self.topic}
         if "sitting in the audience" in user:
             return {"say": "Whoa, that was so cool! Which dinosaur was the fastest?"}
         if "wrap up" in user:
-            return {"say": "You asked Pip a great question and your talk started strong. Next time, look at the crew.",
-                    "mission": "Start a chat about dinosaurs with someone at school."}
+            return {"say": "You asked Pip a question and your talk started strong.",
+                    "mission": "Say hi to someone at kinder and tell them about dinosaurs."}
+        if "PHASE:" in user:
+            return {"lines": self.lines, "phase_done": self.done, "topic": self.topic, "kid_name": self.name}
         return {"say": self.say, "advance": self.advance}
 
 
@@ -46,42 +46,53 @@ def run_all(s, texts):
     return out
 
 
-def test_opening_has_hoot_then_pip(fake):
-    s, first = engine.new_session(7)
+def test_opening_hoot_then_pip_asks_name(fake):
+    s, first = engine.new_session(5)
     assert [l["speaker"] for l in first] == ["coach", "friend"]
+    assert "name" in first[-1]["text"]
 
 
-def test_full_flow_age7(fake):
-    s, _ = engine.new_session(7)
-    assert [st.key for st in s.stages] == ["peer", "plan", "stage", "question", "feedback"]
-    peer_lines = run_all(s, ["I like dinosaurs", "T. rex", "it's huge", "what do you like Pip?"])
-    assert s.stage.key == "peer"                       # at least 5 turns of chat at age 7
-    assert all(l["speaker"] in ("friend", "coach") for l in peer_lines)
-    lines = run_all(s, ["yeah they're awesome",       # 5th turn → ready → plan
-                        "Hello everyone, I'm going to talk about dinosaurs",
-                        "Hello everyone, T. rex was a huge carnivore",
-                        "the Velociraptor"])
+def test_full_flow_age5(fake):
+    s, _ = engine.new_session(5)
+    run_all(s, ["I'm Archie", "kinder", "dinosaurs"])          # meet: min 3 turns, then topic chosen
+    assert s.phase.key == "explore" and s.kid_name == "Archie" and s.topic == "dinosaurs"
+    run_all(s, ["T. rex", "it eats meat", "big teeth", "yeah", "cool"])   # explore: min 5
+    assert s.phase.key == "plan"
+    assert any(t.startswith("Archie, you know heaps about dinosaurs") for sp, t in s.transcript)
+    lines = run_all(s, ["Hi everyone today I'm talking about dinosaurs",
+                        "Hi everyone, T. rex had big teeth", "the T. rex"])
     assert s.ended and s.end_reason == "finished"
-    assert s.topic == "dinosaurs"
-    assert any("dinosaurs" in l["text"] for l in lines)
     assert any(l["event"] == "clap" for l in lines)
     assert lines[-1]["event"] == "end" and s.mission
 
 
-def test_hoot_whispers_are_spaced_out(fake):
-    fake.ready = False
-    s, _ = engine.new_session(7)
-    lines = run_all(s, ["dinosaurs", "yes", "ok", "yeah", "cool", "no"])
-    whispers = [l for l in lines if l["event"] == "whisper"]
-    assert 1 <= len(whispers) <= 3
-
-
-def test_peer_chat_has_a_cap(fake):
-    fake.ready = False
+def test_lines_are_short_and_max_two(fake):
+    fake.lines = [{"who": "hoot", "say": "One."}, {"who": "pip", "say": "Two?"}, {"who": "pip", "say": "Three!"}]
+    fake.done = False
     s, _ = engine.new_session(5)
-    assert max_turns(s.stages[0], 5) == 6 and max_turns(s.stages[0], 7) == 8
-    run_all(s, ["yes", "no", "maybe", "dunno", "ok", "cool"])
-    assert s.stage.key == "plan"
+    out = engine.handle_turn(s, "Archie")
+    assert len(out) == 2
+
+
+def test_meet_does_not_end_without_topic(fake):
+    fake.topic = None
+    s, _ = engine.new_session(7)
+    run_all(s, ["Archie", "school", "footy"])
+    assert s.phase.key == "meet"
+
+
+def test_meet_cap_moves_on_and_asks_for_topic(fake):
+    fake.topic, fake.done = None, False
+    s, _ = engine.new_session(7)
+    out = run_all(s, ["Archie", "school", "yes", "no", "ok", "hmm"])
+    assert s.phase.key == "explore" and "ask Hoot" in out[-1]["text"]
+
+
+def test_name_is_cleaned(fake):
+    fake.name = "archie smith!!"
+    s, _ = engine.new_session(7)
+    engine.handle_turn(s, "I'm Archie Smith")
+    assert s.kid_name == "Archie"
 
 
 def test_playful_fear_is_not_distress(fake):
@@ -108,12 +119,13 @@ def test_off_topic_redirects_and_stays(fake):
     fake.category = "off_topic"
     s, _ = engine.new_session(7)
     out = engine.handle_turn(s, "what's on the news")
-    assert "grown-up" in out[0]["text"] and s.stage.key == "peer"
+    assert "grown-up" in out[0]["text"] and s.phase.key == "meet"
 
 
 def test_bad_ai_output_replaced(fake):
-    fake.pip = "I'm your best friend, it's our secret!"
-    fake.tip = "Don't tell your mum about our secret."
+    fake.done = False
+    fake.lines = [{"who": "pip", "say": "I'm your best friend, it's our secret!"},
+                  {"who": "hoot", "say": "Don't tell your mum about our secret."}]
     s, _ = engine.new_session(7)
     out = engine.handle_turn(s, "hi")
     text = " ".join(l["text"] for l in out).lower()
@@ -123,7 +135,7 @@ def test_bad_ai_output_replaced(fake):
 def test_noise_asks_again(fake):
     s, _ = engine.new_session(7)
     out = engine.handle_turn(s, "Thank you.")
-    assert "catch that" in out[0]["text"] and s.turns_in_stage == 0
+    assert "catch that" in out[0]["text"] and s.turns_in_phase == 0
 
 
 def test_llm_failure_uses_fallback():
@@ -143,14 +155,15 @@ def test_output_filter():
 
 
 def test_long_reply_is_trimmed_not_replaced(fake):
-    fake.pip = "Whoa, dinosaurs! " + "T. rex had huge teeth and a massive bite. " * 8
+    fake.done = False
+    fake.lines = [{"who": "pip", "say": "Whoa, dinosaurs! " + "T. rex had huge teeth and a massive bite. " * 8}]
     s, _ = engine.new_session(5)
     out = engine.handle_turn(s, "dinosaurs")
     assert out[0]["text"].startswith("Whoa, dinosaurs!")
 
 
 def test_api_flow_text_mode_and_transcript(fake, monkeypatch):
-    async def fake_speak(text, speaker): return "AAAA"
+    async def fake_speak(text, speaker, age=7): return "AAAA"
     monkeypatch.setattr(tts, "speak", fake_speak)
     monkeypatch.setattr(main.llm, "transcribe", lambda data, name: "I love dinosaurs")
     monkeypatch.setattr(main.config, "APP_PASSWORD", "test-pw")

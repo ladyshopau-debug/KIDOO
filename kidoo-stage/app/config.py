@@ -15,5 +15,10 @@ STT_MODEL = os.environ.get("STT_MODEL", "whisper-large-v3-turbo")
 COACH_VOICE = os.environ.get("COACH_VOICE", "en-AU-NatashaNeural")
 FRIEND_VOICE = os.environ.get("FRIEND_VOICE", "en-US-AnaNeural")  # child voice; alt: en-GB-MaisieNeural
 
-SESSION_MINUTES = int(os.environ.get("SESSION_MINUTES", "10"))
-MAX_TURNS_PER_STAGE = 3
+# Session length cap (minutes) by age. A full session is usually ~15-22 turns.
+SESSION_MINUTES_5 = int(os.environ.get("SESSION_MINUTES_5", "15"))
+SESSION_MINUTES_7 = int(os.environ.get("SESSION_MINUTES_7", "20"))
+
+
+def session_minutes(age: int) -> int:
+    return SESSION_MINUTES_5 if age <= 5 else SESSION_MINUTES_7

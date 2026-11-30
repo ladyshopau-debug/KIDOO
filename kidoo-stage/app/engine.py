@@ -10,13 +10,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import config, safety
 from . import llm as llm_module
-from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE,
-                       RETRY_LINE, TIME_UP_LINE, TIP_GAP, PIP_PERSONA, HOOT_PERSONA, Session, max_turns,
-                       min_turns, peer_prompt, hoot_step_prompt, friend_question_prompt, feedback_prompt)
+from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE,
+                       TIME_UP_LINE, DIRECTOR, HOOT_PERSONA, PHASES, Session, min_turns, max_turns,
+                       line_words, director_prompt, hoot_step_prompt, friend_question_prompt, feedback_prompt)
 
 llm = llm_module  # replaced by a fake in tests
 log = logging.getLogger("kidoo")
 _pool = ThreadPoolExecutor(max_workers=8)
+WHO = {"pip": FRIEND, "hoot": COACH}
 
 
 def line(speaker, text, event=None):
@@ -26,19 +27,15 @@ def line(speaker, text, event=None):
 def new_session(age: int) -> tuple[Session, list]:
     age = 5 if age <= 5 else 7
     s = Session(id=uuid.uuid4().hex, age=age, started=time.time())
-    out = []
-    for speaker, text in s.stage.opener:
-        s.transcript.append((speaker, text))
-        out.append(line(speaker, text))
-    return s, out
+    return s, [_say(s, sp, txt) for sp, txt in s.phase.opener]
+
+
+def _director(s: Session) -> str:
+    return DIRECTOR.format(age=s.age, line_words=line_words(s.age))
 
 
 def _hoot(s: Session) -> str:
-    return HOOT_PERSONA.format(age=s.age, max_words=safety.max_words(s.age))
-
-
-def _pip(s: Session) -> str:
-    return PIP_PERSONA.format(age=s.age)
+    return HOOT_PERSONA.format(age=s.age, line_words=line_words(s.age))
 
 
 def _end(s: Session, reason: str):
@@ -46,14 +43,23 @@ def _end(s: Session, reason: str):
     s.end_reason = reason
 
 
-def _clean_topic(raw: str) -> str:
-    words = re.sub(r"[^A-Za-z0-9.' -]", " ", raw or "").split()
-    return " ".join(words[:4]) or "that"
+def _clean_topic(raw) -> str | None:
+    if not raw or str(raw).lower() in ("null", "none"):
+        return None
+    words = re.sub(r"[^A-Za-z0-9.' -]", " ", str(raw)).split()
+    return " ".join(words[:4]) or None
+
+
+def _clean_name(raw) -> str | None:
+    if not raw or str(raw).lower() in ("null", "none", "unknown"):
+        return None
+    w = re.sub(r"[^A-Za-z'-]", "", str(raw).split()[0])
+    return w[:15].capitalize() if len(w) >= 2 else None
 
 
 def _classify(s: Session, text: str) -> str:
     try:
-        r = llm.chat_json(safety.CLASSIFIER_PROMPT.format(age=s.age, stage_goal=s.stage.goal),
+        r = llm.chat_json(safety.CLASSIFIER_PROMPT.format(age=s.age, stage_goal=s.phase.key),
                           f'Child said: "{text}"', temperature=0.0, fast=True)
         cat = r.get("category", "on_task")
         return cat if cat in {"on_task", "off_topic", "unsafe", "distress"} else "on_task"
@@ -63,19 +69,17 @@ def _classify(s: Session, text: str) -> str:
 
 def _generate(s: Session) -> dict:
     try:
-        if s.stage.key == "peer":
-            return llm.chat_json(_pip(s), peer_prompt(s), temperature=0.9)
-        return llm.chat_json(_hoot(s), hoot_step_prompt(s), temperature=0.8)
+        if s.phase.key in ("meet", "explore"):
+            return llm.chat_json(_director(s), director_prompt(s), temperature=0.8)
+        return llm.chat_json(_hoot(s), hoot_step_prompt(s), temperature=0.7)
     except Exception:
         return {}
 
 
-def _safe(text, s: Session, fallback: str, limit=None) -> str:
+def _check(text, s: Session, limit: int):
     safe, reason = safety.check_output(str(text or ""), s.age, limit)
     if safe is None:
-        # Logged without any of the child's words — just why a backup line was used.
-        log.info("backup line used: stage=%s reason=%s", s.stage.key, reason)
-        return fallback
+        log.info("line replaced: phase=%s reason=%s", s.phase.key, reason)
     return safe
 
 
@@ -84,33 +88,47 @@ def _say(s: Session, speaker: str, text: str, event=None):
     return line(speaker, text, event)
 
 
-def _enter_next_stage(s: Session) -> list:
-    s.stage_index += 1
-    s.turns_in_stage = 0
-    st = s.stage
-    if st.key == "question":
+def _fallback(s: Session, key: str) -> list:
+    return [_say(s, sp, txt) for sp, txt in FALLBACK[key]]
+
+
+def _enter_next_phase(s: Session) -> list:
+    s.phase_index += 1
+    s.turns_in_phase = 0
+    k = s.phase.key
+    if k == "question":
         try:
-            q = llm.chat_json(_pip(s), friend_question_prompt(s), temperature=0.9).get("say", "")
+            q = llm.chat_json(_director(s), friend_question_prompt(s), temperature=0.9).get("say", "")
         except Exception:
             q = ""
-        return [_say(s, FRIEND, _safe(q, s, "Whoa, that was so cool! What's your favourite part?", limit=24))]
-    if st.key == "feedback":
+        q = _check(q, s, 22) or "Whoa, that was so cool! What's your favourite part?"
+        return [_say(s, FRIEND, q)]
+    if k == "feedback":
         try:
             r = llm.chat_json(_hoot(s), feedback_prompt(s), temperature=0.7)
         except Exception:
             r = {}
-        fb = _safe(r.get("say", ""), s, FALLBACK["feedback"], limit=65)
-        mission = r.get("mission") or f"Start a chat with someone at school about {s.topic or 'something you love'}."
+        fb = _check(r.get("say", ""), s, 60)
+        mission = r.get("mission") or f"Say hi to someone and tell them about {s.topic or 'something you love'}."
         s.mission = str(mission)[:160]
         _end(s, "finished")
-        return [_say(s, COACH, fb, event="end")]
-    return [_say(s, sp, txt.format(topic=s.topic or "that")) for sp, txt in st.opener]
+        out = [_say(s, COACH, fb, event="end")] if fb else _fallback(s, "feedback")
+        out[-1]["event"] = "end"
+        return out
+    if k == "explore" and not s.topic:
+        return [_say(s, FRIEND, "Let's ask Hoot something! What should we ask Hoot about?")]
+    name_comma = f"{s.kid_name}, " if s.kid_name else ""
+    lines = []
+    for sp, txt in s.phase.opener:
+        t = txt.format(topic=s.topic or "that", name_comma=name_comma)
+        lines.append(_say(s, sp, t[0].upper() + t[1:]))
+    return lines
 
 
 def handle_turn(s: Session, child_text: str) -> list:
     if s.ended:
         return []
-    if time.time() - s.started > config.SESSION_MINUTES * 60:
+    if time.time() - s.started > config.session_minutes(s.age) * 60:
         _end(s, "time_up")
         return [_say(s, COACH, TIME_UP_LINE, event="end")]
 
@@ -119,59 +137,65 @@ def handle_turn(s: Session, child_text: str) -> list:
         return [line(COACH, RETRY_LINE)]
 
     s.transcript.append(("child", text))
-    s.turns_in_stage += 1
-    s.total_turns += 1
-    st = s.stage
-    cap = max_turns(st, s.age)
+    s.turns_in_phase += 1
+    k = s.phase.key
 
     if safety.is_distress(text):
         _end(s, "parent_needed")
         return [_say(s, COACH, DISTRESS_LINE, event="parent_needed")]
 
-    # Classifier and reply run at the same time to keep it quick; the reply is only
-    # used if the classifier says the child is on task.
+    # Safety check and reply are made at the same time; the reply is only used if the child is on task.
     f_cat = _pool.submit(_classify, s, text)
     f_reply = _pool.submit(_generate, s)
     cat = f_cat.result()
-    log.info("turn: stage=%s turn=%d category=%s", st.key, s.turns_in_stage, cat)
+    log.info("turn: phase=%s turn=%d category=%s", k, s.turns_in_phase, cat)
 
     if cat == "distress":
         _end(s, "parent_needed")
         return [_say(s, COACH, DISTRESS_LINE, event="parent_needed")]
-
     if cat in ("off_topic", "unsafe"):
-        base = REDIRECT_LINE if cat == "off_topic" else UNSAFE_LINE
-        out = [_say(s, COACH, base)]
-        if s.turns_in_stage >= cap:
-            out += _enter_next_stage(s)
+        out = [_say(s, COACH, REDIRECT_LINE if cat == "off_topic" else UNSAFE_LINE)]
+        if s.turns_in_phase >= max_turns(s):
+            out += _enter_next_phase(s)
         return out
 
     r = f_reply.result()
 
-    if st.key == "peer":
-        pip = _safe(r.get("pip_say", ""), s, FALLBACK["peer"], limit=30)
-        ready = bool(r.get("ready")) and s.turns_in_stage >= min_turns(st, s.age)
-        advance = ready or s.turns_in_stage >= cap
-        out = [_say(s, FRIEND, pip)]
-        tip = r.get("hoot_tip")
-        if (not advance and tip and str(tip).lower() != "null"
-                and s.total_turns - s.last_tip_turn >= TIP_GAP):
-            safe_tip, _ = safety.check_output(str(tip), s.age, 22)
-            if safe_tip:
-                out.append(_say(s, COACH, safe_tip, event="whisper"))
-                s.last_tip_turn = s.total_turns
-        if advance:
-            s.topic = _clean_topic(r.get("topic") or s.topic or text)
-            out += _enter_next_stage(s)
+    # --- meet / explore: short lines from Pip and/or Hoot ---
+    if k in ("meet", "explore"):
+        s.kid_name = s.kid_name or _clean_name(r.get("kid_name"))
+        s.topic = s.topic or _clean_topic(r.get("topic"))
+        out = []
+        for item in (r.get("lines") or [])[:2]:
+            if not isinstance(item, dict):
+                continue
+            speaker = WHO.get(str(item.get("who", "")).lower())
+            safe = _check(item.get("say"), s, line_words(s.age) + 6) if speaker else None
+            if safe:
+                out.append(_say(s, speaker, safe))
+        if not out:
+            out = _fallback(s, k)
+        done = bool(r.get("phase_done")) and s.turns_in_phase >= min_turns(s)
+        if k == "meet":
+            done = done and bool(s.topic)
+        if done or s.turns_in_phase >= max_turns(s):
+            if k == "meet" and done:
+                # The model already started the topic (Hoot's first fact) — just switch phase.
+                s.phase_index += 1
+                s.turns_in_phase = 0
+            else:
+                out += _enter_next_phase(s)
         return out
 
-    limit = 30 if st.key in ("stage", "question") else None
-    say = _safe(r.get("say", ""), s, FALLBACK[st.key], limit)
-    advance = (bool(r.get("advance")) and s.turns_in_stage >= min_turns(st, s.age)) \
-        or st.key in ("stage", "question") or s.turns_in_stage >= cap
-    out = [_say(s, COACH, say, event="clap" if st.key == "stage" else None)]
+    # --- plan / stage / question: Hoot ---
+    say = _check(r.get("say"), s, line_words(s.age) * 2)
+    out = [_say(s, COACH, say)] if say else _fallback(s, k)
+    if k == "stage":
+        out[0]["event"] = "clap"
+    advance = (bool(r.get("advance")) and s.turns_in_phase >= min_turns(s)) \
+        or k in ("stage", "question") or s.turns_in_phase >= max_turns(s)
     if advance:
-        out += _enter_next_stage(s)
+        out += _enter_next_phase(s)
     return out
 
 

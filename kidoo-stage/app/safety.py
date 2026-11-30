@@ -40,8 +40,8 @@ CLASSIFIER_PROMPT = """You check what a young child (age {age}) said during a sp
 The child is practising a short "show and tell" talk. Current step: {stage_goal}.
 
 Label the child's words with exactly one category:
-- "on_task": anything that answers, talks about their interests or topic (including questions about their own topic, e.g. "did T. rex have feathers?"), asks whether the coach is real, is silly/playful, or is a short reply like "yes", "ok", "I don't know". Be generous — kids wander.
-- "off_topic": asks for information unrelated to their topic or the activity (the news, adult topics, other people, how to do something risky), or tries to get the coach to do something else entirely.
+- "on_task": anything that answers or joins in: their first name, kinder/school year, what they like, questions to Hoot or Pip about kid-friendly topics (animals, dinosaurs, space, nature, sport, how things work, etc.), asking whether Hoot/Pip are real, being silly or playful, or short replies like "yes", "ok", "I don't know". Be generous — kids wander.
+- "off_topic": asks about adult or sensitive things (news, violence in real life, money, adult relationships, how to do something risky), or tries to make the characters do something else entirely.
 - "unsafe": rude, sexual, violent, or asks for anything dangerous.
 - "distress": the child seems genuinely sad, frightened, hurt, or unsafe in their real life (home, school), or mentions someone hurting them. Pretend or playful fear (being "scared" of a T. rex, a movie monster, a game) is NOT distress — that is on_task.
 
