@@ -32,14 +32,61 @@ def cleanup():
         SESSIONS.pop(sid, None)
 
 
+# Voice cache: fixed lines (welcome, "Your turn!", little sounds) are made once and reused instantly.
+_VOICE_CACHE: dict = {}
+
+
+async def voice(text: str, speaker: str, age: int, gender: str):
+    key = (text, speaker, 5 if age <= 5 else 7, gender)
+    if key in _VOICE_CACHE:
+        return _VOICE_CACHE[key]
+    try:
+        audio = await tts.speak(text, speaker, age, gender)
+    except Exception:
+        return None  # the app still shows the text
+    if len(_VOICE_CACHE) > 400:
+        _VOICE_CACHE.clear()
+    _VOICE_CACHE[key] = audio
+    return audio
+
+
 async def with_audio(lines: list, age: int = 7, gender: str = "girl") -> list:
     async def one(l):
-        try:
-            l["audio"] = await tts.speak(l["text"], l["speaker"], age, gender)
-        except Exception:
-            l["audio"] = None  # the app still shows the text
+        l["audio"] = await voice(l["text"], l["speaker"], age, gender)
         return l
     return list(await asyncio.gather(*(one(l) for l in lines)))
+
+
+FILLERS = [("Ooh!", "pip"), ("Mm-hm!", "teacher"), ("Okay!", "teacher"), ("Cool!", "pip")]
+
+
+async def cues_for(s, name: str | None = None) -> dict:
+    """Short ready-made sounds the phone can play with no waiting."""
+    if name:
+        return {"your_turn": await voice(f"Your turn, {name}!", "teacher", s.age, s.gender)}
+    turn, *fill = await asyncio.gather(voice("Your turn!", "teacher", s.age, s.gender),
+                                       *(voice(t, sp, s.age, s.gender) for t, sp in FILLERS))
+    return {"your_turn": turn,
+            "fillers": [{"speaker": sp, "audio": a} for (t, sp), a in zip(FILLERS, fill) if a]}
+
+
+async def respond(s, heard: str, stt_ms: int = 0) -> dict:
+    """Run one turn and measure each step (shown to the parent at the end)."""
+    t0 = time.perf_counter()
+    lines = await run_in_threadpool(engine.handle_turn, s, heard)
+    t1 = time.perf_counter()
+    lines = await with_audio(lines, s.age, s.gender)
+    t2 = time.perf_counter()
+    timing = {"stt_ms": stt_ms, "ai_ms": int((t1 - t0) * 1000), "voice_ms": int((t2 - t1) * 1000)}
+    s.timings.append(timing)
+    out = payload(s, lines, heard)
+    out["timing"] = timing
+    if s.kid_name and not s.name_cue_sent and not s.ended:
+        s.name_cue_sent = True
+        out["cues"] = await cues_for(s, s.kid_name)
+    if s.ended:
+        SESSIONS.pop(s.id, None)
+    return out
 
 
 def payload(s, lines, heard=None):
@@ -68,7 +115,10 @@ async def start(req: StartReq, x_app_password: str | None = Header(None)):
     cleanup()
     s, lines = engine.new_session(req.age, req.minutes, req.gender)
     SESSIONS[s.id] = s
-    return payload(s, await with_audio(lines, s.age, s.gender))
+    lines, cues = await asyncio.gather(with_audio(lines, s.age, s.gender), cues_for(s))
+    out = payload(s, lines)
+    out["cues"] = cues
+    return out
 
 
 @app.post("/api/turn")
@@ -81,17 +131,14 @@ async def turn(session_id: str = Form(...), audio: UploadFile = File(...),
     data = await audio.read()
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "Recording too long")
+    t0 = time.perf_counter()
     try:
         heard = await run_in_threadpool(llm.transcribe, data, audio.filename or "speech.webm")
     except Exception:
         heard = ""
     finally:
         del data  # audio is never stored
-    lines = await run_in_threadpool(engine.handle_turn, s, heard)
-    out = payload(s, await with_audio(lines, s.age, s.gender), heard)
-    if s.ended:
-        SESSIONS.pop(s.id, None)
-    return out
+    return await respond(s, heard, int((time.perf_counter() - t0) * 1000))
 
 
 class TextTurn(BaseModel):
@@ -113,12 +160,7 @@ async def turn_text(req: TextTurn, x_app_password: str | None = Header(None)):
     s = SESSIONS.get(req.session_id)
     if not s:
         raise HTTPException(404, "Session expired. Please start again.")
-    text = req.text.strip()[:500]
-    lines = await run_in_threadpool(engine.handle_turn, s, text)
-    out = payload(s, await with_audio(lines, s.age, s.gender), text)
-    if s.ended:
-        SESSIONS.pop(s.id, None)
-    return out
+    return await respond(s, req.text.strip()[:500])
 
 
 @app.post("/api/end")

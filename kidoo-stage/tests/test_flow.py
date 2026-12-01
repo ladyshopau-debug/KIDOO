@@ -278,3 +278,24 @@ def test_llm_skill_tags_are_filtered(fake):
     fake.chat_json = tagged
     engine.handle_turn(s, "cool")
     assert s.skills["reacted_to_pip"] == 1 and "hacked_skill" not in s.skills
+
+
+def test_cues_timing_and_voice_cache(fake, monkeypatch):
+    calls = []
+    async def fake_speak(text, speaker, age=7, gender="girl"):
+        calls.append(text); return "A"
+    monkeypatch.setattr(tts, "speak", fake_speak)
+    monkeypatch.setattr(main.config, "APP_PASSWORD", "test-pw")
+    main._VOICE_CACHE.clear()
+    c = TestClient(main.app)
+    h = {"X-App-Password": "test-pw"}
+    r = c.post("/api/start", json={"age": 5, "gender": "boy"}, headers=h).json()
+    assert r["cues"]["your_turn"] == "A" and len(r["cues"]["fillers"]) == 4
+    n = len(calls)
+    c.post("/api/start", json={"age": 5, "gender": "boy"}, headers=h)
+    assert len(calls) == n                       # second session: everything from the cache
+    r = c.post("/api/turn_text", json={"session_id": r["session_id"], "text": "I'm Archie"}, headers=h).json()
+    assert set(r["timing"]) == {"stt_ms", "ai_ms", "voice_ms"}
+    assert r["cues"]["your_turn"] == "A" and "Your turn, Archie!" in calls   # name cue once
+    summary = c.post("/api/end", data={"session_id": r["session_id"]}, headers=h).json()["summary"]
+    assert summary["timing"]["turns"] == 1

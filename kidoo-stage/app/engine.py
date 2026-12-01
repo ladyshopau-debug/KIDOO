@@ -288,4 +288,14 @@ def parent_summary(s: Session) -> dict:
         "mission": s.mission,
         "end_reason": s.end_reason,
         "models": s.models,
+        "timing": _avg_timing(s),
     }
+
+
+def _avg_timing(s: Session) -> dict:
+    t = [x for x in s.timings if x]
+    if not t:
+        return {}
+    avg = lambda k: int(sum(x.get(k, 0) for x in t) / len(t))
+    return {"turns": len(t), "stt_ms": avg("stt_ms"), "ai_ms": avg("ai_ms"), "voice_ms": avg("voice_ms"),
+            "slowest_ms": max(x.get("stt_ms", 0) + x.get("ai_ms", 0) + x.get("voice_ms", 0) for x in t)}

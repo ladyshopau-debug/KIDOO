@@ -183,6 +183,8 @@ class Session:
     warned: bool = False
     talks: int = 0
     pip_question: str = "What do you like doing?"
+    timings: list = field(default_factory=list)
+    name_cue_sent: bool = False
     home_tip: Optional[str] = None
     skills: dict = field(default_factory=lambda: {k: 0 for k in SKILL_KEYS})
     models: dict = field(default_factory=dict)

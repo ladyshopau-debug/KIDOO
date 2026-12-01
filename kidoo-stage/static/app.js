@@ -11,7 +11,7 @@
 
   let password = store.get("kidoo_pw") || "";
   let minutes = Number(store.get("kidoo_min")) || 15;
-  let sessionId = null, typing = false, handsFree = true, busy = false, ended = false;
+  let sessionId = null, typing = false, busy = false, ended = false;
   let timerHandle = null, secondsLeft = 0;
 
   // ---------------- Profiles (kept on this phone only; the nickname is never sent to the server) ----------------
@@ -33,7 +33,7 @@
       b.innerHTML = `<span class="av"></span><span class="nm"></span><br><span class="small"></span><span class="edit">✏️</span>`;
       b.querySelector(".av").textContent = p.avatar;
       b.querySelector(".nm").textContent = p.nick || "Child";
-      b.querySelector(".small").textContent = `${p.age} yrs · ${p.gender} · ${(p.stickers || []).length} stickers`;
+      b.querySelector(".small").textContent = `${p.age} yrs · ${p.gender} · ${p.talkMode === "handsfree" ? "hands-free" : "tap"} · ${(p.stickers || []).length}⭐`;
       b.onclick = (e) => {
         if (e.target.classList.contains("edit")) return openForm(p);
         currentId = p.id; store.set("kidoo_current", currentId); renderProfiles(); refreshStart();
@@ -51,12 +51,13 @@
   }
   function openForm(p) {
     editing = p;
-    form = p ? { ...p } : { nick: "", age: 5, gender: "", avatar: AVATARS[profiles.length % AVATARS.length] };
+    form = p ? { talkMode: "tap", ...p } : { nick: "", age: 5, gender: "", talkMode: "tap", avatar: AVATARS[profiles.length % AVATARS.length] };
     $("profile-form").classList.remove("hidden");
     $("pf-delete").classList.toggle("hidden", !p);
     $("pf-nick").value = form.nick;
     choose("pf-ages", form.age, (v) => (form.age = Number(v)));
     choose("pf-genders", form.gender, (v) => (form.gender = v));
+    choose("pf-modes", form.talkMode, (v) => (form.talkMode = v));
     const av = $("pf-avatars"); av.innerHTML = "";
     AVATARS.forEach((a) => {
       const b = document.createElement("button"); b.textContent = a;
@@ -103,6 +104,7 @@
     };
   });
   $("pw").oninput = refreshStart;
+  $("typing").checked = false;   // Chrome can restore a ticked box; voice is always the default
   renderProfiles(); refreshStart();
   fetch("/api/config").then((r) => r.json()).then((c) => {
     if (c.text_test_mode) $("typing-wrap").classList.remove("hidden");
@@ -125,17 +127,20 @@
     $("start").disabled = true;
     try {
       getAudioCtx();                       // unlock audio on this tap
-      if (!typing) await ensureMic();
+      try { await ensureMic(); } catch (e) { if (!typing) throw e; }
       const prof = current();
+      talkMode = prof.talkMode === "handsfree" ? "handsfree" : "tap";
       const data = await api("/api/start", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ age: prof.age, minutes, gender: prof.gender }),
       });
       store.set("kidoo_pw", password); store.set("kidoo_min", String(minutes));
       $("pip").classList.toggle("boy", prof.gender === "boy");
-      sessionId = data.session_id; ended = false; handsFree = true;
+      sessionId = data.session_id; ended = false; autoListen = talkMode === "handsfree";
+      kidTurns = 0; waits = []; cues = { your_turn: null, fillers: [] }; takeCues(data.cues);
       $("type-form").classList.toggle("hidden", !typing);
-      $("listen").classList.toggle("hidden", typing);
+      $("listen").classList.toggle("hidden", !stream);
+      $("pause").classList.toggle("hidden", talkMode !== "handsfree");
       $("picture").classList.add("hidden");
       $("heard").textContent = "";
       show("practice");
@@ -161,15 +166,15 @@
   exitBtn.onpointerdown = () => { holdTimer = setTimeout(endSession, 1500); };
   exitBtn.onpointerup = exitBtn.onpointerleave = () => clearTimeout(holdTimer);
 
-  $("pause").onclick = () => {
-    handsFree = !handsFree;
-    $("pause").textContent = handsFree ? "⏸" : "▶";
-    if (!handsFree) { stopListening(false); setStatus("idle", "Paused. Tap the ear to talk."); }
-    else if (!busy) startListening();
+  $("pause").onclick = () => {          // hands-free only: pause / resume automatic listening
+    autoListen = !autoListen;
+    $("pause").textContent = autoListen ? "⏸" : "▶";
+    if (!autoListen) { cancelListening(); setStatus("idle", "Paused. Tap 🎤 to talk."); }
+    else if (!busy && !playing) openWindow(false);
   };
 
   async function endSession() {
-    clearInterval(timerHandle); stopListening(false); ended = true;
+    clearInterval(timerHandle); cancelListening(); stopPlayback(); ended = true;
     let summary = null;
     if (sessionId) {
       const f = new FormData(); f.append("session_id", sessionId);
@@ -194,97 +199,150 @@
     } catch { throw new Error("Please allow the microphone, then press Start again."); }
   }
 
-  // ---------------- Hands-free listening (voice activity detection) ----------------
-  // Starts after the characters finish talking. Recording stops by itself after a pause.
-  const SILENCE_MS = () => ((current() || {}).age <= 5 ? 1700 : 1300);   // little kids pause more mid-sentence
-  const NO_SPEECH_MS = 12000;                          // nobody talked → go idle (tap the ear)
-  const MAX_MS = 30000;
-  let rec = null, chunks = [], vadTimer = null, listening = false;
+  // Ready-made sounds from the server: "Your turn!" and little "Ooh!" / "Mm-hm!" fillers.
+  let cues = { your_turn: null, fillers: [] };
+  function takeCues(c) {
+    if (!c) return;
+    if (c.your_turn) cues.your_turn = c.your_turn;
+    if (c.fillers) cues.fillers = c.fillers;
+  }
+  function playClip(b64) {
+    return new Promise((resolve) => {
+      if (!b64) return resolve();
+      const a = new Audio("data:audio/mpeg;base64," + b64);
+      a.onended = a.onerror = () => resolve();
+      a.play().catch(() => resolve());
+    });
+  }
+  async function sayYourTurn() {
+    if (!cues.your_turn) return;
+    showLine({ speaker: "teacher", text: "Your turn!" });
+    $("teacher").classList.add("talking");
+    await playClip(cues.your_turn);
+    $("teacher").classList.remove("talking");
+  }
+
+  // ---------------- Listening ----------------
+  // Tap mode:       the child taps 🎤 to talk and taps again when finished (a long pause also finishes).
+  //                 Tapping while Miss Lily or Pip is talking stops them and starts listening.
+  // Hands-free:     listens by itself after each line; talking over Miss Lily/Pip interrupts them.
+  let talkMode = "tap", autoListen = false, kidTurns = 0, waits = [];
+  const isLittle = () => ((current() || {}).age || 7) <= 5;
+  const SILENCE_MS = () => (talkMode === "tap" ? 3500 : (isLittle() ? 2300 : 1800));
+  const NUDGE_MS = 6000, GIVE_UP_MS = 14000, MAX_MS = 30000, MIN_SPEECH_MS = 600;
+  let win = null;        // the current listening window
+  let listening = false;
 
   function pickType() {
     return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
       .find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
   }
-
   function setStatus(mode, text) {
     const b = $("listen");
     b.classList.remove("on", "hearing", "idle");
-    if (mode) b.classList.add(mode);
-    b.disabled = mode === "busy";
+    if (mode && mode !== "busy") b.classList.add(mode);
+    b.disabled = mode === "busy" && !playing;
     $("status").textContent = text;
   }
 
-  function startListening() {
-    if (typing || ended || !sessionId || !stream || listening) return;
-    listening = true; chunks = [];
+  // Open a listening window. duringPlayback=true → only listen for the child talking over the characters.
+  function openWindow(duringPlayback) {
+    if (ended || !sessionId || !stream || listening) return;
+    listening = true;
     const ctx = getAudioCtx();
     const src = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
     src.connect(analyser);
     const buf = new Float32Array(analyser.fftSize);
-    const type = pickType();
-    rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const chunks = [], type = pickType();
+    const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     rec.start(250);
-    setStatus("on", "I'm listening…");
+    const w = { rec, chunks, src, duringPlayback, t0: performance.now(), speaking: false,
+                speechStart: 0, lastLoud: 0, loudFrames: 0, speechFrames: 0, floor: 0.01, calibrated: false, nudged: false };
+    win = w;
+    if (!duringPlayback) setStatus("on", talkMode === "tap" ? "I'm listening… tap 🎤 when you're done" : "I'm listening…");
 
-    const t0 = performance.now();
-    let floor = 0.01, calibrated = false, speaking = false, speechStart = 0, lastLoud = 0, loudFrames = 0;
-    vadTimer = setInterval(() => {
+    w.timer = setInterval(() => {
       analyser.getFloatTimeDomainData(buf);
       let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
       const rms = Math.sqrt(sum / buf.length), now = performance.now();
-      if (!calibrated) {                                   // learn the room noise for 300 ms
-        floor = Math.max(floor, rms);
-        if (now - t0 > 300) calibrated = true;
-        return;
+      if (!w.calibrated) { w.floor = Math.max(w.floor, rms); if (now - w.t0 > 300) w.calibrated = true; return; }
+      // Stricter while the phone is talking, so its own voice doesn't count as the child.
+      const thr = w.duringPlayback ? Math.max(0.06, w.floor * 3.5) : Math.max(0.03, w.floor * 2.5);
+      const loud = rms > thr;
+      if (loud) { w.loudFrames++; w.lastLoud = now; if (w.speaking) w.speechFrames++; } else w.loudFrames = 0;
+      if (!w.speaking && w.loudFrames >= (w.duringPlayback ? 6 : 4)) {
+        w.speaking = true; w.speechStart = now; w.speechFrames = w.loudFrames;
+        if (w.duringPlayback) { w.duringPlayback = false; stopPlayback(); }   // child talked over them
+        setStatus("hearing", "I'm listening…");
       }
-      const loud = rms > Math.max(0.02, floor * 2.5);
-      if (loud) { loudFrames++; lastLoud = now; } else loudFrames = 0;
-      if (!speaking && loudFrames >= 3) {                  // ~150 ms of voice = speech started
-        speaking = true; speechStart = now; setStatus("hearing", "I'm listening…");
+      if (w.duringPlayback) return;
+      if (w.speaking && now - w.lastLoud > SILENCE_MS()) return closeWindow(true);
+      if (now - w.t0 > MAX_MS) return closeWindow(w.speaking);
+      if (!w.speaking && talkMode === "handsfree") {
+        if (now - w.t0 > NUDGE_MS && !w.nudged) { w.nudged = true; nudge(); }
+        if (now - w.t0 > GIVE_UP_MS) return closeWindow(false);
       }
-      if (speaking && now - lastLoud > SILENCE_MS()) return finish(true);
-      if (!speaking && now - t0 > NO_SPEECH_MS) return finish(false);
-      if (now - t0 > MAX_MS) return finish(speaking);
     }, 50);
-
-    function finish(send) {
-      clearInterval(vadTimer); src.disconnect();
-      stopListening(send, speaking ? performance.now() - speechStart : 0);
-    }
   }
 
-  function stopListening(send, spokenMs = 0) {
-    clearInterval(vadTimer);
-    if (!listening) return;
-    listening = false;
-    const r = rec; rec = null;
-    if (!r) return;
-    r.onstop = () => {
-      if (send && spokenMs > 400) sendAudio(new Blob(chunks, { type: r.mimeType || "audio/webm" }), r.mimeType);
-      else if (!ended) setStatus("idle", "Tap the ear when you want to talk.");
+  async function nudge() {               // 6 s of silence: Miss Lily says "Your turn!"
+    if (!win || win.speaking) return;
+    const w = win; w.duringPlayback = true;          // don't count her voice as the child
+    await sayYourTurn();
+    if (win === w && !w.speaking) { w.duringPlayback = false; w.t0 = performance.now() - NUDGE_MS; }
+  }
+
+  function closeWindow(send) {
+    const w = win; if (!w) return;
+    clearInterval(w.timer); try { w.src.disconnect(); } catch {}
+    win = null; listening = false;
+    const spokenMs = w.speaking ? (w.speechFrames * 50) : 0;
+    w.rec.onstop = () => {
+      if (send && spokenMs >= MIN_SPEECH_MS) {
+        sendAudio(new Blob(w.chunks, { type: w.rec.mimeType || "audio/webm" }), w.rec.mimeType);
+      } else if (!ended && !playing) {
+        if (send && autoListen) openWindow(false);                 // too short / just a noise: keep listening
+        else setStatus("idle", "Tap 🎤 when you want to talk.");
+      }
     };
-    try { r.stop(); } catch {}
+    try { w.rec.stop(); } catch {}
+  }
+  function cancelListening() {
+    const w = win; if (!w) return;
+    clearInterval(w.timer); try { w.src.disconnect(); } catch {}
+    win = null; listening = false;
+    w.rec.onstop = null; try { w.rec.stop(); } catch {}
   }
 
-  // The ear button: tap to talk when idle, tap to finish while listening.
+  // 🎤 button
   $("listen").onclick = () => {
-    if (busy || typing) return;
+    if (busy && !playing) return;
     getAudioCtx();
-    if (listening) stopListening(true, 1000);
-    else startListening();
+    if (playing) { stopPlayback(); cancelListening(); openWindow(false); return; }   // tap to interrupt
+    if (listening && win && !win.duringPlayback) {                                    // tap to finish
+      win.speaking = true; win.speechFrames = Math.max(win.speechFrames, MIN_SPEECH_MS / 50);
+      return closeWindow(true);
+    }
+    openWindow(false);
   };
 
   async function sendAudio(blob, mime) {
     const ext = (mime || "").includes("mp4") ? "m4a" : (mime || "").includes("ogg") ? "ogg" : "webm";
+    kidTurns++;
+    const sentAt = performance.now();
     setBusy(true);
+    const f0 = cues.fillers[Math.floor(Math.random() * cues.fillers.length)];
+    if (f0) { const who = f0.speaker === "pip" ? "pip" : "teacher"; $(who).classList.add("talking");
+              playClip(f0.audio).then(() => $(who).classList.remove("talking")); }   // "Ooh!" while we wait
     try {
       const f = new FormData(); f.append("session_id", sessionId); f.append("audio", blob, "speech." + ext);
       const data = await api("/api/turn", { method: "POST", body: f });
+      waits.push({ total: Math.round(performance.now() - sentAt), ...(data.timing || {}) });
       $("heard").textContent = data.heard ? `“${data.heard}”` : "";
       await handleResponse(data);
-    } catch (e) { showLine({ speaker: "teacher", text: e.message }); setBusy(false); setStatus("idle", "Tap the ear to try again."); }
+    } catch (e) { showLine({ speaker: "teacher", text: e.message }); setBusy(false); setStatus("idle", "Tap 🎤 to try again."); }
   }
 
   // Typed turns (grown-up test mode)
@@ -292,13 +350,15 @@
     e.preventDefault();
     const text = $("type-text").value.trim();
     if (!text || busy || !sessionId) return;
-    $("type-text").value = "";
+    $("type-text").value = ""; kidTurns++;
+    const sentAt = performance.now();
     setBusy(true);
     try {
       const data = await api("/api/turn_text", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: sessionId, text }),
       });
+      waits.push({ total: Math.round(performance.now() - sentAt), ...(data.timing || {}) });
       $("heard").textContent = `“${text}”`;
       await handleResponse(data);
     } catch (err) { showLine({ speaker: "teacher", text: err.message }); setBusy(false); }
@@ -310,17 +370,31 @@
   }
 
   // ---------------- Playing the lines ----------------
+  let playing = false, currentAudio = null, stopCurrent = null, interrupted = false;
+  function stopPlayback() {
+    interrupted = true;
+    if (currentAudio) { try { currentAudio.pause(); } catch {} }
+    if (stopCurrent) stopCurrent();
+  }
+
   async function handleResponse(data) {
+    takeCues(data.cues);
     setBusy(true);
-    setStatus("busy", "Listen…");
+    playing = true; interrupted = false;
+    setStatus("busy", talkMode === "tap" ? "Listen… (tap 🎤 to talk now)" : "Listen…");
+    $("listen").disabled = false;
+    if (talkMode === "handsfree" && autoListen && !typing && !data.ended) openWindow(true);   // child may talk over
     for (const l of data.lines) {
+      if (interrupted) break;
       if (l.picture) showPicture(l.picture);
       if (l.event === "clap") await clap();
       if (l.event === "sticker") pendingSticker = STICKERS[Math.floor(Math.random() * STICKERS.length)];
       await playLine(l);
     }
+    playing = false;
     setBusy(false);
     if (data.ended) {
+      cancelListening();
       ended = true; clearInterval(timerHandle);
       const sum = data.summary || {}; sessionId = null;
       if (sum.end_reason === "parent_needed") {
@@ -330,9 +404,16 @@
       } else showDone(sum);
       return;
     }
-    if (typing) { $("status").textContent = "Type the child's answer"; return; }
-    if (handsFree) setTimeout(startListening, 350);   // small gap so we don't hear the app's own voice
-    else setStatus("idle", "Tap the ear when you want to talk.");
+    if (interrupted) return;                    // the child already took over; a window is open
+    if (win && win.duringPlayback) cancelListening();   // nothing said over them: start fresh (no echo in the clip)
+    if (typing) { setStatus("idle", "Type, or tap 🎤 to talk"); return; }
+    if (kidTurns < 3) await sayYourTurn();      // teach the rhythm at the start
+    if (talkMode === "handsfree" && autoListen) openWindow(false);
+    else {
+      setStatus("idle", "Your turn! Tap 🎤 to talk.");
+      const turnAt = kidTurns;
+      setTimeout(() => { if (!ended && !busy && !listening && kidTurns === turnAt && kidTurns >= 3) sayYourTurn(); }, 8000);
+    }
   }
 
   function showLine(l) {
@@ -346,12 +427,15 @@
     showLine(l);
     const who = l.speaker === "pip" ? "pip" : "teacher";
     $(who).classList.add("talking");
-    const done = () => $(who).classList.remove("talking");
-    if (!l.audio) return new Promise((r) => setTimeout(() => { done(); r(); }, 1200 + l.text.length * 50));
     return new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (done) return; done = true; $(who).classList.remove("talking"); currentAudio = null; stopCurrent = null; resolve(); };
+      stopCurrent = finish;
+      if (!l.audio) { setTimeout(finish, 1200 + l.text.length * 50); return; }
       const a = new Audio("data:audio/mpeg;base64," + l.audio);
-      a.onended = a.onerror = () => { done(); resolve(); };
-      a.play().catch(() => { done(); resolve(); });
+      currentAudio = a;
+      a.onended = a.onerror = finish;
+      a.play().catch(finish);
     });
   }
 
@@ -419,13 +503,19 @@
 
     $("sum-conv").innerHTML = "";
     (sum.conversation || []).forEach((t) => { const p = document.createElement("p"); p.textContent = t; $("sum-conv").appendChild(p); });
+    const t = sum.timing || {};
+    const avgWait = waits.length ? (waits.reduce((a, w) => a + w.total, 0) / waits.length / 1000).toFixed(1) : null;
+    $("sum-timing").textContent = avgWait
+      ? `Speed: average wait ${avgWait}s after the child finished` +
+        (t.turns ? ` (hearing ${(t.stt_ms / 1000).toFixed(1)}s · thinking ${(t.ai_ms / 1000).toFixed(1)}s · voice ${(t.voice_ms / 1000).toFixed(1)}s · internet ≈${Math.max(0, avgWait - (t.stt_ms + t.ai_ms + t.voice_ms) / 1000).toFixed(1)}s; slowest ${(t.slowest_ms / 1000).toFixed(1)}s)` : "")
+      : "";
     const m = sum.models || {};
     $("sum-models").textContent = Object.keys(m).length ? "AI: " + Object.entries(m).map(([k, v]) => `${k} ×${v}`).join(", ") : "";
     $("copy-msg").textContent = "";
     show("done");
   }
   $("copy-conv").onclick = async () => {
-    const text = Array.from($("sum-conv").children).map((p) => p.textContent).join("\n") + "\n\n" + $("sum-models").textContent;
+    const text = Array.from($("sum-conv").children).map((p) => p.textContent).join("\n") + "\n\n" + $("sum-timing").textContent + "\n" + $("sum-models").textContent;
     try { await navigator.clipboard.writeText(text); $("copy-msg").textContent = "Copied ✓"; }
     catch {
       const r = document.createRange(); r.selectNodeContents($("sum-conv"));

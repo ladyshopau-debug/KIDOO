@@ -9,7 +9,7 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 
@@ -37,6 +37,13 @@
         <button class="choice" data-val="boy">Boy</button>
         <button class="choice" data-val="girl">Girl</button>
       </div>
+      <p class="label">How will they talk?</p>
+      <div class="choices" id="pf-modes">
+        <button class="choice" data-val="tap">👆 Tap 🎤</button>
+        <button class="choice" data-val="handsfree">🙌 Hands-free</button>
+      </div>
+      <p class="small">Tap: the child taps to talk and taps when finished — best for 5-year-olds and noisy rooms.
+        Hands-free: the app listens by itself and the child can talk over Miss Lily — best in a quiet room.</p>
       <p class="label">Picture</p>
       <div class="avatars" id="pf-avatars"></div>
       <div class="form-buttons">
@@ -52,7 +59,7 @@
       <button class="choice" data-min="15">15 min</button>
       <button class="choice" data-min="20">20 min</button>
     </div>
-    <label id="typing-wrap" class="check hidden"><input id="typing" type="checkbox"> Grown-up test: type instead of talking</label>
+    <label id="typing-wrap" class="check hidden"><input id="typing" type="checkbox" autocomplete="off"> Grown-up test: type instead of talking</label>
     <p id="setup-msg" class="msg"></p>
     <button id="start" class="big-btn" disabled>▶ Start</button>
     <p class="small">The app listens by itself after each line. Nothing your child says is saved. Stickers and progress numbers stay on this phone only.</p>
@@ -141,7 +148,7 @@
   </div>
 
   <div class="talk-area">
-    <button id="listen" class="listen" aria-label="Talk">👂</button>
+    <button id="listen" class="listen" aria-label="Talk">🎤</button>
     <p id="status" class="status">…</p>
     <p id="heard" class="heard"></p>
     <form id="type-form" class="type-form hidden">
@@ -177,6 +184,7 @@
       </div>
       <p><b>The whole conversation:</b></p>
       <div id="sum-conv" class="conv"></div>
+      <p id="sum-timing" class="small"></p>
       <p id="sum-models" class="small"></p>
       <button id="copy-conv" class="tiny-btn">📋 Copy conversation</button> <span id="copy-msg" class="small"></span>
       <p class="small">The conversation is only on this screen and is not saved. Only the numbers and stickers are kept on this phone.</p>
@@ -196,6 +204,6 @@
   </div>
 </section>
 
-<script src="app.js?v=8"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>
