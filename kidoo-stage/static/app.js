@@ -193,12 +193,16 @@
     $("sum-mission").textContent = sum.mission || "—";
     $("sum-conv").innerHTML = "";
     (sum.conversation || []).forEach((t) => { const p = document.createElement("p"); p.textContent = t; $("sum-conv").appendChild(p); });
+    const m = sum.models || {};
+    $("sum-models").textContent = Object.keys(m).length
+      ? "AI: " + Object.entries(m).map(([k, v]) => `${k} ×${v}`).join(", ") : "";
     $("copy-msg").textContent = "";
     show("done");
   }
 
   $("copy-conv").onclick = async () => {
-    const text = Array.from($("sum-conv").children).map((p) => p.textContent).join("\n");
+    const text = Array.from($("sum-conv").children).map((p) => p.textContent).join("\n")
+      + "\n\n" + $("sum-models").textContent;
     try { await navigator.clipboard.writeText(text); $("copy-msg").textContent = "Copied ✓"; }
     catch {
       const r = document.createRange(); r.selectNodeContents($("sum-conv"));

@@ -44,7 +44,10 @@ def chat_json(system: str, user: str, temperature: float = 0.6, fast: bool = Fal
     last_err = None
     for m in models:
         try:
-            return _call(m, system, user, temperature, fast)
+            out = _call(m, system, user, temperature, fast)
+            if isinstance(out, dict):
+                out["_model"] = m
+            return out
         except Exception as e:  # rate limit, retired model, bad JSON...
             last_err = e
             log.warning("model %s failed: %s", m, type(e).__name__)

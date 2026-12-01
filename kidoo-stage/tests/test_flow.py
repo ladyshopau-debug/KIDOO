@@ -18,6 +18,7 @@ class FakeLLM:
         self.name = "Archie"
         self.say = "Love that start. What's one cool thing you'll tell them?"
         self.advance = True
+        self.gave_talk = True
 
     def chat_json(self, system, user, temperature=0.6, fast=False):
         if "Label the child's words" in system:
@@ -27,9 +28,11 @@ class FakeLLM:
         if "wrap up" in user:
             return {"say": "You asked Pip a question and your talk started strong.",
                     "mission": "Say hi to someone at kinder and tell them about dinosaurs."}
+        if "saying goodbye" in user:
+            return {"lines": [{"who": "pip", "say": "I like the swings best! Can you say bye?"}], "_model": "fake"}
         if "PHASE:" in user:
             return {"lines": self.lines, "phase_done": self.done, "topic": self.topic, "kid_name": self.name}
-        return {"say": self.say, "advance": self.advance}
+        return {"say": self.say, "advance": self.advance, "gave_talk": self.gave_talk, "_model": "fake"}
 
 
 @pytest.fixture
@@ -61,6 +64,11 @@ def test_full_flow_age5(fake):
     assert any(t.startswith("Archie, you know heaps about dinosaurs") for sp, t in s.transcript)
     lines = run_all(s, ["Hi everyone today I'm talking about dinosaurs",
                         "Hi everyone, T. rex had big teeth", "the T. rex"])
+    assert s.phase.key == "goodbye" and not s.ended      # never ends before the kid says bye
+    assert "Bye Archie" in lines[-1]["text"]
+    more = engine.handle_turn(s, "which one do you like?")
+    assert not s.ended and more[0]["speaker"] == "friend"
+    lines += engine.handle_turn(s, "bye bye Pip")
     assert s.ended and s.end_reason == "finished"
     assert any(l["event"] == "clap" for l in lines)
     assert lines[-1]["event"] == "end" and s.mission
@@ -179,3 +187,20 @@ def test_api_flow_text_mode_and_transcript(fake, monkeypatch):
     assert conv[0].startswith("Hoot:") and conv[1].startswith("Pip:") and "Kid: T. rex" in conv
     page = c.get("/")
     assert page.status_code == 200 and "no-cache" in page.headers.get("cache-control", "")
+
+
+def test_stage_does_not_pretend(fake):
+    fake.gave_talk = False
+    s, _ = engine.new_session(7)
+    s.phase_index = 3   # stage
+    out = engine.handle_turn(s, "What can I say?")
+    assert s.phase.key == "stage" and not any(l["event"] == "clap" for l in out)
+    run_all(s, ["um", "I don't know"])
+    assert s.phase.key == "question"   # after 3 gentle tries, moves on
+
+
+def test_goodbye_ends_after_cap(fake):
+    s, _ = engine.new_session(7)
+    s.phase_index = 6   # goodbye
+    run_all(s, ["what?", "more", "again"])
+    assert s.ended

@@ -11,13 +11,14 @@ from concurrent.futures import ThreadPoolExecutor
 from . import config, safety
 from . import llm as llm_module
 from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE,
-                       TIME_UP_LINE, DIRECTOR, HOOT_PERSONA, PHASES, Session, min_turns, max_turns,
-                       line_words, director_prompt, hoot_step_prompt, friend_question_prompt, feedback_prompt)
+                       TIME_UP_LINE, CLOSING_LINE, DIRECTOR, HOOT_PERSONA, PHASES, Session, min_turns, max_turns,
+                       line_words, director_prompt, goodbye_prompt, hoot_step_prompt, friend_question_prompt, feedback_prompt)
 
 llm = llm_module  # replaced by a fake in tests
 log = logging.getLogger("kidoo")
 _pool = ThreadPoolExecutor(max_workers=8)
 WHO = {"pip": FRIEND, "hoot": COACH}
+BYE = re.compile(r"\b(bye|goodbye|good bye|see you|see ya|cya|ciao)\b", re.I)
 
 
 def line(speaker, text, event=None):
@@ -70,10 +71,16 @@ def _classify(s: Session, text: str) -> str:
 def _generate(s: Session) -> dict:
     try:
         if s.phase.key in ("meet", "explore"):
-            return llm.chat_json(_director(s), director_prompt(s), temperature=0.8)
-        return llm.chat_json(_hoot(s), hoot_step_prompt(s), temperature=0.7)
+            r = llm.chat_json(_director(s), director_prompt(s), temperature=0.8)
+        elif s.phase.key == "goodbye":
+            r = llm.chat_json(_director(s), goodbye_prompt(s), temperature=0.7)
+        else:
+            r = llm.chat_json(_hoot(s), hoot_step_prompt(s), temperature=0.7)
     except Exception:
-        return {}
+        r = {}
+    m = r.get("_model", "none (backup lines)") if isinstance(r, dict) else "none (backup lines)"
+    s.models[m] = s.models.get(m, 0) + 1
+    return r if isinstance(r, dict) else {}
 
 
 def _check(text, s: Session, limit: int):
@@ -111,16 +118,15 @@ def _enter_next_phase(s: Session) -> list:
         fb = _check(r.get("say", ""), s, 60)
         mission = r.get("mission") or f"Say hi to someone and tell them about {s.topic or 'something you love'}."
         s.mission = str(mission)[:160]
-        _end(s, "finished")
-        out = [_say(s, COACH, fb, event="end")] if fb else _fallback(s, "feedback")
-        out[-1]["event"] = "end"
-        return out
+        out = [_say(s, COACH, fb)] if fb else _fallback(s, "feedback")
+        return out + _enter_next_phase(s)   # → goodbye
     if k == "explore" and not s.topic:
         return [_say(s, FRIEND, "Let's ask Hoot something! What should we ask Hoot about?")]
     name_comma = f"{s.kid_name}, " if s.kid_name else ""
+    name_space = f" {s.kid_name}" if s.kid_name else ""
     lines = []
     for sp, txt in s.phase.opener:
-        t = txt.format(topic=s.topic or "that", name_comma=name_comma)
+        t = txt.format(topic=s.topic or "that", name_comma=name_comma, name_space=name_space)
         lines.append(_say(s, sp, t[0].upper() + t[1:]))
     return lines
 
@@ -160,6 +166,21 @@ def handle_turn(s: Session, child_text: str) -> list:
         return out
 
     r = f_reply.result()
+    name_space = f" {s.kid_name}" if s.kid_name else ""
+
+    # --- goodbye: the session only ends when the kid says bye (or after a few turns) ---
+    if k == "goodbye":
+        if BYE.search(text) or s.turns_in_phase >= max_turns(s):
+            out = [_say(s, COACH, CLOSING_LINE.format(name_space=name_space), event="end")]
+            _end(s, "finished")
+            return out
+        out = []
+        for item in (r.get("lines") or [])[:2]:
+            speaker = WHO.get(str(item.get("who", "")).lower()) if isinstance(item, dict) else None
+            safe = _check(item.get("say"), s, line_words(s.age) + 6) if speaker else None
+            if safe:
+                out.append(_say(s, speaker, safe))
+        return out or [_say(s, FRIEND, "It's time to go now. Can you say bye?")]
 
     # --- meet / explore: short lines from Pip and/or Hoot ---
     if k in ("meet", "explore"):
@@ -190,10 +211,15 @@ def handle_turn(s: Session, child_text: str) -> list:
     # --- plan / stage / question: Hoot ---
     say = _check(r.get("say"), s, line_words(s.age) * 2)
     out = [_say(s, COACH, say)] if say else _fallback(s, k)
-    if k == "stage":
+    gave_talk = bool(r.get("gave_talk"))
+    if k == "stage" and gave_talk:
         out[0]["event"] = "clap"
-    advance = (bool(r.get("advance")) and s.turns_in_phase >= min_turns(s)) \
-        or k in ("stage", "question") or s.turns_in_phase >= max_turns(s)
+    if k == "stage":
+        # Only move on when the kid really gave a talk (or after 3 tries, gently).
+        advance = gave_talk or s.turns_in_phase >= max_turns(s)
+    else:
+        advance = (bool(r.get("advance")) and s.turns_in_phase >= min_turns(s)) \
+            or k == "question" or s.turns_in_phase >= max_turns(s)
     if advance:
         out += _enter_next_phase(s)
     return out
@@ -207,4 +233,5 @@ def parent_summary(s: Session) -> dict:
         "child_said": [t for sp, t in s.transcript if sp == "child"],
         "mission": s.mission,
         "end_reason": s.end_reason,
+        "models": s.models,
     }
