@@ -1,52 +1,47 @@
-"""'Forest School' — a gentle, step-by-step conversation with Pip and Hoot, ending in a mini talk.
+"""Kidoo Stage — a classroom practice session led by a teacher.
 
-Characters:
-  Pip  — a bunny the same age as the child (child voice). A new kid at forest school.
-  Hoot — the kind owl teacher who knows lots about everything kids wonder about (adult voice).
+Characters
+  Miss Lily — the class teacher (adult woman voice). She LEADS the session: welcomes, sets up each
+              activity, invites turns ("Pip, ask Archie..."), gently corrects, wraps up.
+  Pip       — a classmate the same age as the child (child voice). Chats like a real kid.
 
-Phases (the code decides the phase = the cage; the AI writes short natural lines inside it):
-  meet     — Pip and the kid get to know each other (first name, kinder/school, what they like),
-             then Pip suggests asking Hoot about something and the kid picks the topic.
-  explore  — all three talk about the topic, one small step at a time. Hoot teaches bits,
-             asks the kid things; Pip chimes in like a kid.
-  plan     — Pip: "you should tell the crew!"; Hoot helps shape a mini talk.
-  stage    — the kid gives the talk; applause.
-  question — Pip asks one question from the audience.
-  feedback — Hoot wraps up with a real-life mission.
+A session is made of rounds. Each round = a chat with Pip, then a short talk to the class.
+After each round Miss Lily asks the child: keep going, or is that enough for today?
+The code decides the phase (the cage); the AI writes short natural lines inside it.
 """
 from dataclasses import dataclass, field
 from typing import Optional
 
-COACH = "coach"    # Hoot
-FRIEND = "friend"  # Pip
+COACH = "teacher"   # Miss Lily
+FRIEND = "pip"      # Pip
+TEACHER_NAME = "Miss Lily"
 
 
 @dataclass
 class Phase:
     key: str
-    opener: list             # [(speaker, text)] said when the phase starts; {topic}/{name} filled in
-    min_turns: dict          # by age band {5: n, 7: n}
+    goal: str
+    min_turns: dict          # {5: n, 7: n}
     max_turns: dict
 
 
-PHASES = [
-    Phase("meet",
-          [(COACH, "Hello, welcome to Forest School! I'm Hoot, the teacher. And this is Pip."),
-           (FRIEND, "Hi! I'm Pip. What's your name?")],
-          {5: 3, 7: 3}, {5: 6, 7: 6}),
-    Phase("explore", [], {5: 5, 7: 6}, {5: 9, 7: 11}),
-    Phase("plan",
-          [(FRIEND, "{name_comma}you know heaps about {topic} now! You should tell everyone at log circle!"),
-           (COACH, "Pip's right. Let's get ready. How would you like to start your talk?")],
-          {5: 1, 7: 1}, {5: 3, 7: 3}),
-    Phase("stage",
-          [(COACH, "The whole crew is sitting on the logs, ready to listen. Take a big breath. Off you go!")],
-          {5: 1, 7: 1}, {5: 3, 7: 3}),
-    Phase("question", [], {5: 1, 7: 1}, {5: 1, 7: 1}),
-    Phase("feedback", [], {5: 0, 7: 0}, {5: 0, 7: 0}),
-    Phase("goodbye",
-          [(FRIEND, "Bye{name_space}! That was fun. Will you come back and play again?")],
-          {5: 1, 7: 1}, {5: 3, 7: 3}),
+PHASES = {
+    "meet": Phase("meet", "say hello and get to know each other (first name, kinder or school, what they like)",
+                  {5: 2, 7: 2}, {5: 5, 7: 5}),
+    "chat": Phase("chat", "a real back-and-forth chat between the kid and Pip about something the kid likes",
+                  {5: 4, 7: 4}, {5: 6, 7: 7}),
+    "plan": Phase("plan", "get ready for a short talk to the class: a first sentence and one or two things to say",
+                  {5: 1, 7: 1}, {5: 3, 7: 3}),
+    "stage": Phase("stage", "give the short talk to the class", {5: 1, 7: 1}, {5: 3, 7: 3}),
+    "question": Phase("question", "answer Pip's question about the talk", {5: 1, 7: 1}, {5: 1, 7: 1}),
+    "checkin": Phase("checkin", "decide: keep going or finish for today", {5: 1, 7: 1}, {5: 2, 7: 2}),
+    "goodbye": Phase("goodbye", "say goodbye", {5: 1, 7: 1}, {5: 3, 7: 3}),
+}
+
+OPENING = [
+    (COACH, "Good morning! I'm Miss Lily, the teacher. This is Pip. Pip is new in our class today."),
+    (COACH, "Pip, why don't you say hi?"),
+    (FRIEND, "Hi! I'm Pip. What's your name?"),
 ]
 
 
@@ -55,60 +50,114 @@ def band(age: int) -> int:
 
 
 def line_words(age: int) -> int:
-    """Max words per spoken line. Short lines = one step at a time."""
+    """Max words per spoken line: one small step at a time."""
     return 15 if age <= 5 else 20
 
 
-RETRY_LINE = "Sorry, I didn't catch that. Hold the button down the whole time you're talking."
-FALLBACK = {
-    "meet": [(FRIEND, "Cool! What do you like doing?")],
-    "explore": [(COACH, "That's a great thought. What else would you like to know?")],
-    "plan": [(COACH, "Nice. What's one cool thing you'd tell everyone?")],
-    "stage": [(COACH, "Wow, everyone was listening the whole time!")],
-    "question": [(COACH, "Great answer!")],
-    "feedback": [(COACH, "You did a really good job today. This week, try chatting with someone at school about it!")],
+CORRECTION_GAP = 3
+
+SKILLS = ["starting a conversation", "asking Pip a question", "giving a full answer", "taking turns and reacting to Pip"]
+SKILL_KEYS = ["started_conversation", "asked_question", "full_answer", "reacted_to_pip"]
+
+# Round 1: the kid picks the topic. Later rounds: Miss Lily suggests a real classroom topic.
+TOPICS = [
+    ("the weekend", "What did you do on the weekend?"),
+    ("favourite food", "What's your favourite food?"),
+    ("playing outside", "What do you like playing outside?"),
+    ("animals", "What's your favourite animal?"),
+    ("favourite shows and books", "What's your favourite show or book?"),
+    ("the beach", "Do you like going to the beach?"),
+    ("growing up", "What do you want to be when you grow up?"),
+]
+
+
+def talk_goal(s) -> str:
+    n = min(1 + s.round, 4)          # round 1: 2 sentences, round 2: 3, round 3+: 4
+    parts = {2: "2 sentences: say hello, then one thing about it",
+             3: "3 sentences: say hello, then two things about it",
+             4: "4 sentences: say hello, two things about it, and a finishing line like 'That's my talk, thank you!'"}
+    return parts[n]      # gentle corrections at most once every 3 kid turns
+WRAP_WARNING_SECONDS = 120
+
+# ---------- Picture library: safe, built in, shown on screen when the topic comes up ----------
+PICTURES = {
+    "dinosaur": ("🦕", "Dinosaur"), "t-rex": ("🦖", "T. rex"), "dragon": ("🐉", "Dragon"),
+    "dog": ("🐶", "Dog"), "cat": ("🐱", "Cat"), "rabbit": ("🐰", "Rabbit"), "horse": ("🐴", "Horse"),
+    "kangaroo": ("🦘", "Kangaroo"), "koala": ("🐨", "Koala"), "lion": ("🦁", "Lion"), "tiger": ("🐯", "Tiger"),
+    "elephant": ("🐘", "Elephant"), "monkey": ("🐵", "Monkey"), "bear": ("🐻", "Bear"), "panda": ("🐼", "Panda"),
+    "penguin": ("🐧", "Penguin"), "shark": ("🦈", "Shark"), "whale": ("🐳", "Whale"), "dolphin": ("🐬", "Dolphin"),
+    "fish": ("🐠", "Fish"), "octopus": ("🐙", "Octopus"), "turtle": ("🐢", "Turtle"), "snake": ("🐍", "Snake"),
+    "frog": ("🐸", "Frog"), "bird": ("🐦", "Bird"), "owl": ("🦉", "Owl"), "butterfly": ("🦋", "Butterfly"),
+    "bee": ("🐝", "Bee"), "spider": ("🕷️", "Spider"), "unicorn": ("🦄", "Unicorn"), "farm": ("🐄", "Farm"),
+    "space": ("🚀", "Space"), "rocket": ("🚀", "Rocket"), "moon": ("🌙", "Moon"), "sun": ("☀️", "Sun"),
+    "stars": ("⭐", "Stars"), "planet": ("🪐", "Planet"), "earth": ("🌍", "Earth"), "astronaut": ("👩‍🚀", "Astronaut"),
+    "rainbow": ("🌈", "Rainbow"), "rain": ("🌧️", "Rain"), "snow": ("❄️", "Snow"), "volcano": ("🌋", "Volcano"),
+    "beach": ("🏖️", "Beach"), "tree": ("🌳", "Tree"), "flower": ("🌻", "Flower"), "park": ("🛝", "Playground"),
+    "soccer": ("⚽", "Soccer"), "footy": ("🏉", "Footy"), "basketball": ("🏀", "Basketball"), "cricket": ("🏏", "Cricket"),
+    "tennis": ("🎾", "Tennis"), "swimming": ("🏊", "Swimming"), "bike": ("🚲", "Bike"), "scooter": ("🛴", "Scooter"),
+    "car": ("🚗", "Car"), "truck": ("🚚", "Truck"), "train": ("🚂", "Train"), "plane": ("✈️", "Plane"),
+    "boat": ("⛵", "Boat"), "fire truck": ("🚒", "Fire truck"), "police car": ("🚓", "Police car"),
+    "robot": ("🤖", "Robot"), "lego": ("🧱", "Blocks"), "game": ("🎮", "Video game"), "puzzle": ("🧩", "Puzzle"),
+    "drawing": ("🎨", "Drawing"), "music": ("🎵", "Music"), "guitar": ("🎸", "Guitar"), "piano": ("🎹", "Piano"),
+    "dance": ("💃", "Dancing"), "book": ("📚", "Books"), "reading": ("📖", "Reading"), "school": ("🏫", "School"),
+    "birthday": ("🎂", "Birthday"), "ice cream": ("🍦", "Ice cream"), "pizza": ("🍕", "Pizza"), "apple": ("🍎", "Apple"),
+    "banana": ("🍌", "Banana"), "carrot": ("🥕", "Carrot"), "biscuit": ("🍪", "Biscuit"), "chips": ("🍟", "Chips"),
+    "cake": ("🍰", "Cake"), "watermelon": ("🍉", "Watermelon"), "strawberry": ("🍓", "Strawberry"),
+    "superhero": ("🦸", "Superhero"), "princess": ("👸", "Princess"), "pirate": ("🏴‍☠️", "Pirate"),
 }
-REDIRECT_LINE = "Hmm, that's one to ask a grown-up later. Let's keep going!"
-UNSAFE_LINE = "Let's keep it kind at Forest School. Let's keep going!"
-DISTRESS_LINE = ("Thanks for telling me that. It sounds really important. "
+
+RETRY_LINE = "Sorry, I didn't quite hear that. Can you say it again?"
+FALLBACK = (COACH, "That's interesting! Can you tell us a bit more?")
+REDIRECT_LINE = "Hmm, that's a good one to ask a grown-up at home. Let's keep going!"
+UNSAFE_LINE = "Let's use kind words in our class. Let's keep going!"
+DISTRESS_LINE = ("Thank you for telling me that. It sounds really important. "
                  "Let's stop here so you can go and talk to a grown-up you trust, okay?")
-TIME_UP_LINE = "Oh, we're out of time for today! You were great to talk with. See you next time!"
 CLOSING_LINE = "See you next time{name_space}! Bye!"
 
-DIRECTOR = """You write the next lines in a gentle conversation at Forest School between a {age}-year-old kid and two characters:
-- Pip: a bunny who is a {age}-year-old kid, new at Forest School. Friendly, excited, a bit silly. Talks like a real Aussie {age}-year-old.
-  Pip mostly REACTS like a kid and connects to what the kid said ("Me too! I go to kinder too!", "Swings are my favourite!"),
-  instead of saying random things about itself. Pip likes carrots, jumping and digging tunnels, but only mentions them when it fits.
-- Hoot: the kind owl teacher who knows lots about animals, dinosaurs, space, nature, sport and how things work. Warm, calm, encouraging, like a great kinder or prep teacher.
+DIRECTOR = """You write the next lines in a practice session in a primary-school classroom in Australia.
+The kid is {age} years old and speaks English as their everyday language (NOT a learner).
+
+Characters:
+- Miss Lily: the class teacher. A warm, calm, switched-on kinder/prep teacher. SHE LEADS THE SESSION:
+  she sets up each activity, invites turns ("Pip, why don't you ask {name_or_them} about it?",
+  "{name_or_kid}, can you ask Pip a question?"), keeps things moving, praises specifically, and helps when the kid is stuck.
+- Pip: a {pip_gender} in the class, also {age}. Friendly, excited, a bit silly. Talks like a real Aussie {age}-year-old.
+  Pip REACTS to what the kid says and connects ("Me too! I go to kinder too!"), answers the kid's questions,
+  and shares little things about {pip_his} own life only when it fits. Refer to Pip as "{pip_he}".
 
 How to talk (very important):
-- The FIRST line must respond directly to what the kid just said: answer their question or react to their answer.
-  If the kid asked Pip something, PIP answers. If they asked Hoot, HOOT answers. Never ignore it or change the subject.
-- Stay on the same thread. Only change topic if the kid does.
-- Speech recognition makes mistakes. If the kid's words look strange ("King there" probably means "kinder"),
-  make a kind guess or check: "Did you say kinder?" Never pretend nonsense made sense.
-- Voice only: the kid cannot see, point at, read or write anything. Never ask them to point, look or write.
-- Plain, concrete words. NO flowery metaphors ("like a treasure hunt", "grow like a tree") and NO random "Did you know" facts.
-- When the kid asks Pip or Hoot a question, that's the skill we're practising. Now and then Hoot notices it in a few words ("Nice question, Archie!").
-- One small step at a time, like a good kinder teacher. One idea per line, then let the kid answer.
-- Each line is short and easy to follow: max {line_words} words. At most 2 lines per turn.
-- The LAST line always asks the kid ONE clear, easy question (or invites them to do one thing).
-- The kid is a native English speaker in Australia: natural everyday Aussie English, real words. No baby talk, no ESL-teacher voice, no long explanations.
-- React to what the kid actually said. Use their first name now and then if they told you.
-- Praise rarely and specifically ("Good question!" only when it was one).
+- The FIRST line must respond directly to what the kid just said. If the kid asked Pip something, PIP answers it.
+  If they asked Miss Lily, MISS LILY answers. Never ignore the kid or change the subject.
+- At most 2 lines per turn, each max {line_words} words. One idea per line. The LAST line asks the kid ONE clear,
+  easy question or gives one clear invitation.
+- Never repeat a line that was already said. If the kid says something unexpected, respond to it.
+- Speech recognition makes mistakes. If a word looks strange or you don't recognise it (e.g. a dinosaur name you
+  don't know), kindly check: "Did you say Titanosaurus?" NEVER invent facts about something you're not sure exists.
+- Voice only: the kid cannot see, point at, read or write. Never ask them to.
+- Plain, concrete words. No flowery metaphors, no random "Did you know" facts.
+- Natural Aussie English, real words, no baby talk.
+- English only. If the kid uses another language, or gets stuck, Miss Lily kindly gives them a short English
+  sentence they could say and invites them to try it.
+
+Skills we practise (Miss Lily keeps nudging these, one at a time):
+1. starting a conversation (saying hi, introducing yourself, starting a topic),
+2. asking the other person a question,
+3. giving a full answer instead of one word,
+4. taking turns: listening to Pip and reacting to what Pip said.
+This round's main focus: {focus}.
 
 Rules you always follow:
-- You may ask the kid's FIRST name and whether they go to kinder or school. Never ask their surname, which school, where they live, phone numbers, or family details.
-- Never say "best friend", never talk about secrets, never say "I love you".
-- If asked whether you're real: be honest, you're computer characters, not real animals.
-- Kid-friendly facts are fine. Anything scary stays at kid level (a T. rex eating plants vs meat is fine; gore is not).
+- You may use the kid's first name. Never ask for their surname, which school, where they live, phone numbers or family details.
+- Never say "best friend", never mention secrets, never say "I love you".
+- If asked whether you're real: be honest, you're computer characters.
+- Kid-friendly facts only; anything scary stays at kid level.
 """
 
-HOOT_PERSONA = """You are Hoot, the kind owl teacher at Forest School, talking with a {age}-year-old Australian kid (native English speaker).
-Talk like a great kinder/prep teacher: warm, natural, one small step at a time. Short lines (max {line_words} words each), at most 2 sentences,
-end with one clear easy question when you need an answer. No baby talk, no long explanations. Praise rarely and specifically.
-Never ask for surname, school name, address or family details. Never say "best friend" or mention secrets. If asked, you're a computer character, not a real owl.
-"""
+JSON_SPEC = ('Reply ONLY with JSON: {"lines": [{"who": "teacher" or "pip", "say": "..."}], '
+             '"phase_done": true or false, "topic": "short topic or null", "kid_name": "first name or null", '
+             '"corrected": true or false, "picture": "one word from the PICTURE LIST or null", '
+             '"gave_talk": true or false, "keep_going": true, false or null, '
+             '"kid_skills": ["any of: started_conversation, asked_question, full_answer, reacted_to_pip — only what the kid did in their LAST message"]}')
 
 
 @dataclass
@@ -116,28 +165,31 @@ class Session:
     id: str
     age: int
     started: float
-    phase_index: int = 0
+    minutes: int = 15
+    gender: str = "girl"                             # the child's gender → Pip is the same
+    phase_key: str = "meet"
     turns_in_phase: int = 0
+    total_turns: int = 0
+    round: int = 1
     topic: Optional[str] = None
-    kid_name: Optional[str] = None                  # first name only, memory only
-    transcript: list = field(default_factory=list)  # [(speaker, text)] — memory only
+    kid_name: Optional[str] = None                   # first name only, memory only
+    transcript: list = field(default_factory=list)   # [(speaker, text)] — memory only
     ended: bool = False
     end_reason: Optional[str] = None
     mission: Optional[str] = None
-    models: dict = field(default_factory=dict)       # which AI model wrote each reply (for diagnosis)
+    last_correction_turn: int = -99
+    last_picture: Optional[str] = None
+    wrapping_up: bool = False
+    warned: bool = False
+    talks: int = 0
+    pip_question: str = "What do you like doing?"
+    home_tip: Optional[str] = None
+    skills: dict = field(default_factory=lambda: {k: 0 for k in SKILL_KEYS})
+    models: dict = field(default_factory=dict)
 
     @property
     def phase(self) -> Phase:
-        return PHASES[self.phase_index]
-
-    # compatibility helpers
-    @property
-    def stage(self) -> Phase:
-        return self.phase
-
-    @property
-    def stages(self):
-        return PHASES
+        return PHASES[self.phase_key]
 
 
 def min_turns(s: Session) -> int:
@@ -149,80 +201,101 @@ def max_turns(s: Session) -> int:
 
 
 def recent_dialogue(s: Session, n: int = 16) -> str:
-    who = {"child": "Kid", COACH: "Hoot", FRIEND: "Pip"}
+    who = {"child": "Kid", COACH: TEACHER_NAME, FRIEND: "Pip"}
     return "\n".join(f"{who.get(sp, sp)}: {t}" for sp, t in s.transcript[-n:])
 
 
-JSON_LINES = ('Reply ONLY with JSON: {"lines": [{"who": "pip" or "hoot", "say": "..."}], '
-              '"phase_done": true or false, "topic": "... or null", "kid_name": "first name or null"}')
+def system_prompt(s: Session) -> str:
+    boy = s.gender == "boy"
+    return DIRECTOR.format(age=s.age, line_words=line_words(s.age),
+                           name_or_them=s.kid_name or "them", name_or_kid=s.kid_name or "Kid",
+                           pip_gender="boy" if boy else "girl", pip_he="he" if boy else "she",
+                           pip_his="his" if boy else "her", focus=SKILLS[(s.round - 1) % len(SKILLS)])
 
 
-def director_prompt(s: Session) -> str:
+def phase_task(s: Session) -> str:
+    k = s.phase_key
     can_finish = s.turns_in_phase >= min_turns(s)
-    last_chance = s.turns_in_phase >= max_turns(s) - 1
-    known = f"Kid's first name: {s.kid_name or 'not told yet'}. Topic: {s.topic or 'not chosen yet'}."
-    if s.phase.key == "meet":
-        task = ("PHASE: getting to know each other. Mostly Pip talks (Hoot only if needed). "
-                "Step by step: name, then kinder or school, then something they like. Pip shares a little about "
-                "itself too, so it feels like two kids chatting.\n")
-        if can_finish or last_chance:
-            task += ("Now Pip suggests asking Hoot about something, because Hoot knows lots of things, and asks the kid "
-                     "what they'd like to ask Hoot about. When the kid has chosen a topic (e.g. dinosaurs), set "
-                     "phase_done=true and topic, and make the last line Hoot starting on that topic with one simple, "
-                     "fun fact and an easy question.\n")
-        else:
-            task += "phase_done=false.\n"
-    else:  # explore
-        task = (f"PHASE: chatting about '{s.topic or 'a topic the kid picks'}' together. This is a friendly chat, NOT a lesson "
-                "or a quiz. Hoot shares one small interesting thing that connects to what the kid just said, and asks "
-                "what they think, know or like. Pip chimes in like a kid (a reaction, a guess, its own little story or question). "
-                "Follow the kid's questions.\n")
-        task += ("If the kid has talked about the topic quite a bit, set phase_done=true (the code will move on). "
-                 if can_finish else "phase_done=false.\n")
-    return (f"{known}\n\nConversation so far:\n{recent_dialogue(s)}\n\n{task}\n{JSON_LINES}")
-
-
-def hoot_step_prompt(s: Session) -> str:
-    k = s.phase.key
-    if k == "plan":
-        task = ("Help them shape a tiny talk, one step at a time: first how to start (e.g. 'Hi everyone, today I'm "
-                "going to tell you about...'), then one or two things to say. When they have a start and at least "
-                "one thing to say, set advance=true and say something encouraging (don't introduce the stage).")
+    name = s.kid_name or "the kid"
+    if k == "meet":
+        t = ("PHASE: getting to know each other. Pip and the kid chat (name, kinder or school, something they like); "
+             "Miss Lily guides gently. ")
+        t += ("When you know their name and something they like, set phase_done=true and topic to the thing they like "
+              "(e.g. 'dinosaurs'), and make the last line Miss Lily announcing chat time: Pip and the kid will chat about it."
+              if can_finish else "phase_done=false.")
+    elif k == "chat":
+        t = (f"PHASE: chat time (round {s.round}). Topic: {s.topic or 'something the kid likes — find out first'}. "
+             f"A real back-and-forth between {name} and Pip. Miss Lily leads: she invites the kid to ask Pip questions "
+             "and to say a bit more, and gives short specific praise when the kid asks a question or shares an idea. ")
+        t += ("If they've chatted enough about the topic, set phase_done=true and make the last line Miss Lily saying "
+              "it's talk time soon (don't start the talk yet)." if can_finish else "phase_done=false.")
+    elif k == "plan":
+        t = (f"PHASE: getting ready for a short talk to the class about {s.topic}. Goal this time: {talk_goal(s)}. "
+             "Miss Lily helps step by step, one part at a time, starting with 'Hi everyone, today I'm going to tell you "
+             "about...'. When they have the parts ready, set phase_done=true and finish encouragingly "
+             "(don't start the talk yourself).")
     elif k == "stage":
-        task = ("The kid is supposed to give their talk now. Did they actually say at least one sentence of a talk "
-                "to the crew? If YES: react like the crew loved it, mention exactly one thing they really said; "
-                "gave_talk=true. If NO (e.g. 'What can I say?', shy, or something else): kindly give them the exact first "
-                "sentence to say, based on what they planned, and ask them to try; gave_talk=false. "
-                "Never pretend they said something they didn't.")
-    else:
-        task = "They just answered Pip's question. React warmly in one short sentence. advance=true."
-    return (f"Kid's first name: {s.kid_name or 'unknown'}. Topic: {s.topic}.\n\n"
-            f"Conversation so far:\n{recent_dialogue(s)}\n\n{task}\n\n"
-            'Reply ONLY with JSON: {"say": "...", "advance": true or false, "gave_talk": true or false}')
+        t = ("PHASE: the kid is giving their talk to the class now. Did the kid actually say at least one sentence of a "
+             f"talk? (Goal: {talk_goal(s)}, but any real try counts.) If YES: gave_talk=true; Miss Lily reacts like the class loved it and mentions exactly one thing "
+             "they really said. If NO (asked something, shy, talked about something else): gave_talk=false; respond "
+             "to what they said, then give them the exact first sentence to say and invite them to try. "
+             "Never pretend they said something they didn't.")
+    elif k == "question":
+        t = "PHASE: the kid just answered Pip's question. Pip reacts in a few words, then Miss Lily says one warm line. phase_done=true."
+    elif k == "checkin":
+        t = ("PHASE: Miss Lily just asked if they want to keep going or if that's enough for today. "
+             "Set keep_going=true if they want to keep going, false if they want to finish, null if unclear "
+             "(then Miss Lily asks again simply: 'Do you want to keep going, or stop for today?'). "
+             "If they asked something else, answer it first in a few words.")
+    else:  # goodbye
+        t = ("PHASE: saying goodbye. Respond properly to what the kid said (answer any question in a few words), "
+             "then gently invite them to say bye to Pip.")
+    return t
 
 
-def goodbye_prompt(s: Session) -> str:
-    return (f"Kid's first name: {s.kid_name or 'unknown'}.\n\nConversation so far:\n{recent_dialogue(s, 8)}\n\n"
-            "PHASE: saying goodbye. First respond properly to what the kid just said (if they asked something, answer it "
-            "in a few words). Then gently invite them to say goodbye to Pip. Max 2 short lines.\n"
-            'Reply ONLY with JSON: {"lines": [{"who": "pip" or "hoot", "say": "..."}]}')
+def turn_prompt(s: Session, correction_allowed: bool) -> str:
+    known = f"Kid's first name: {s.kid_name or 'not told yet'}. Topic: {s.topic or 'not chosen yet'}."
+    corr = ("Gentle correction allowed this turn, but ONLY for an important mistake (one that changes the meaning, "
+            "or the same mistake again and again). Ignore small slips. If you correct, Miss Lily says the right way "
+            "kindly and invites them to say it (e.g. 'We say \"I don't go to school yet.\" Can you say that?'), then "
+            "carries on. Set corrected=true only if you did."
+            if correction_allowed else "No corrections this turn (corrected=false).")
+    pics = ", ".join(PICTURES.keys())
+    return (f"{known}\n\nConversation so far:\n{recent_dialogue(s)}\n\n{phase_task(s)}\n\n{corr}\n\n"
+            f"PICTURE LIST (set picture only if the kid or a character is talking about one of these right now, "
+            f"else null): {pics}\n\n{JSON_SPEC}")
 
 
-def friend_question_prompt(s: Session) -> str:
+def pip_question_prompt(s: Session) -> str:
     return (f"Conversation so far:\n{recent_dialogue(s, 6)}\n\n"
-            f"You are Pip, a {s.age}-year-old bunny, sitting in the audience. The kid just gave a short talk about "
-            f"{s.topic or 'their favourite thing'}. Say a short genuine reaction and ask ONE easy question a real "
-            f"{s.age}-year-old would ask. Max 18 words.\n"
-            'Reply ONLY with JSON: {"say": "..."}')
+            f"The kid just finished a short talk about {s.topic} to the class. Pip ({s.age}) puts up a hand and asks "
+            f"ONE easy question a real {s.age}-year-old would ask about it, after a short genuine reaction. Max 18 words.\n"
+            'Reply ONLY with JSON: {"lines": [{"who": "pip", "say": "..."}]}')
 
 
-def feedback_prompt(s: Session) -> str:
-    return (f"Conversation today:\n{recent_dialogue(s, 60)}\n\n"
-            f"As Hoot, wrap up for a {s.age}-year-old in 3 short sentences. Only mention things the kid REALLY said "
-            "in the conversation above. Never invent anything. No 'you're a confident speaker' clichés.\n"
-            "1) one specific thing they did well talking with Pip,\n"
-            "2) one specific thing they did well in their talk,\n"
-            f"3) a mission: this week, say hi to someone at {'kinder' if s.age <= 5 else 'school'} and tell them "
-            f"about {s.topic or 'something you love'}, then ask them a question back.\n"
-            "Max 55 words. Warm, not gushing.\n"
-            'Reply ONLY with JSON: {"say": "...", "mission": "the mission in one short sentence, for the parent screen"}')
+def wrapup_prompt(s: Session) -> str:
+    place = "kinder" if s.age <= 5 else "school"
+    return (f"Whole session:\n{recent_dialogue(s, 80)}\n\n"
+            f"Miss Lily wraps up for a {s.age}-year-old in 3 short sentences. Only mention things the kid REALLY said "
+            "or did above; never invent anything; no clichés like 'you're a confident speaker'.\n"
+            "1) one specific thing they did well chatting with Pip,\n"
+            "2) one specific thing they did well in their talk (or, if they didn't give one, something brave they tried),\n"
+            f"3) a mission for this week: say hi to someone at {place}, tell them about {s.topic or 'something you love'}, "
+            "and ask them a question back.\nMax 55 words.\n"
+            'Reply ONLY with JSON: {"say": "...", "mission": "the mission in one short sentence, for the parent screen", '
+            '"home_tip": "one short, practical tip for the PARENT to practise at home, based on what you saw today"}')
+
+
+# Lines said by the code when a phase starts ({name_comma}, {name_space}, {topic} are filled in).
+PHASE_OPENERS = {
+    "plan": [(COACH, "Now it's talk time! {name_comma}you're going to tell the class about {topic}. This time, try {goal}. How would you like to start?")],
+    "stage": [(COACH, "Everyone's sitting on the mat, ready to listen. Take a big breath. Off you go!")],
+    "checkin": [(COACH, "{name_comma}you did some great work. Do you want to keep going, or is that enough for today?")],
+    "chat_again": [(COACH, "Yay, let's keep going! Pip, why don't you ask {name_or_them} what else they like?"),
+                   (FRIEND, "What else do you like doing?")],
+    "new_topic": [(COACH, "Yay, let's keep going! This time let's chat about {topic}. Pip, do you want to start?"),
+                  (FRIEND, "{pip_question}")],
+    "sticker": [(COACH, "And you've earned a sticker for today! Have a look.")],
+    "goodbye": [(FRIEND, "Bye{name_space}! That was fun. Will you come and play again?")],
+    "time_warning": [(COACH, "We've only got a couple of minutes left, so let's finish up soon.")],
+}

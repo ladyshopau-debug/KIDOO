@@ -36,11 +36,11 @@ def is_empty_or_noise(text: str) -> bool:
 
 
 # ---------- Layer 2b: LLM classifier ----------
-CLASSIFIER_PROMPT = """You check what a young child (age {age}) said during a speaking-practice game.
-The child is practising a short "show and tell" talk. Current step: {stage_goal}.
+CLASSIFIER_PROMPT = """You check what a young child (age {age}) said during a speaking-practice session with a teacher and a classmate.
+Current activity: {stage_goal}.
 
 Label the child's words with exactly one category:
-- "on_task": anything that answers or joins in: their first name, kinder/school year, what they like, questions to Hoot or Pip about kid-friendly topics (animals, dinosaurs, space, nature, sport, how things work, etc.), asking whether Hoot/Pip are real, being silly or playful, or short replies like "yes", "ok", "I don't know". Be generous — kids wander.
+- "on_task": anything that answers or joins in: their first name, kinder/school year, what they like, questions to the teacher (Miss Lily) or Pip about kid-friendly topics (animals, dinosaurs, space, nature, sport, how things work, etc.), asking whether Miss Lily/Pip are real, being silly or playful, or short replies like "yes", "ok", "I don't know". Be generous — kids wander.
 - "off_topic": asks about adult or sensitive things (news, violence in real life, money, adult relationships, how to do something risky), or tries to make the characters do something else entirely.
 - "unsafe": rude, sexual, violent, or asks for anything dangerous.
 - "distress": the child seems genuinely sad, frightened, hurt, or unsafe in their real life (home, school), or mentions someone hurting them. Pretend or playful fear (being "scared" of a T. rex, a movie monster, a game) is NOT distress — that is on_task.

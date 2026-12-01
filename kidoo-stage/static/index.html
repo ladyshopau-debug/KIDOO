@@ -3,54 +3,146 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-  <meta name="theme-color" content="#2f6b3a">
+  <meta name="theme-color" content="#3a9c8f">
   <title>Kidoo Stage</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 
 <!-- 1. Grown-up setup -->
 <section id="setup" class="screen">
   <div class="card">
-    <h1>🦉 Kidoo Stage</h1>
-    <p class="grownup">For grown-ups: enter the password, choose the child's age, then hand over the phone.</p>
+    <h1>🍎 Kidoo Class</h1>
+    <p class="grownup">For grown-ups: choose the child, then hand over the phone.</p>
     <label>Password <input id="pw" type="password" autocomplete="off"></label>
-    <div class="ages">
-      <button class="age" data-age="5">5 years</button>
-      <button class="age" data-age="7">7 years</button>
+
+    <p class="label">Who's practising?</p>
+    <div id="profiles" class="profiles"></div>
+    <button id="add-profile" class="tiny-btn add">＋ Add a child</button>
+
+    <div id="profile-form" class="profile-form hidden">
+      <label>Nickname <span class="small">(stays on this phone only)</span>
+        <input id="pf-nick" type="text" maxlength="15" autocomplete="off"></label>
+      <p class="label">Age</p>
+      <div class="choices" id="pf-ages">
+        <button class="choice" data-val="5">5 years</button>
+        <button class="choice" data-val="7">7 years</button>
+      </div>
+      <p class="label">Boy or girl? <span class="small">(Pip will be the same)</span></p>
+      <div class="choices" id="pf-genders">
+        <button class="choice" data-val="boy">Boy</button>
+        <button class="choice" data-val="girl">Girl</button>
+      </div>
+      <p class="label">Picture</p>
+      <div class="avatars" id="pf-avatars"></div>
+      <div class="form-buttons">
+        <button id="pf-save" class="big-btn">Save</button>
+        <button id="pf-delete" class="tiny-btn danger hidden">Delete this child</button>
+        <button id="pf-cancel" class="tiny-btn">Cancel</button>
+      </div>
+    </div>
+
+    <p class="label">Session length</p>
+    <div class="choices" id="mins">
+      <button class="choice" data-min="10">10 min</button>
+      <button class="choice" data-min="15">15 min</button>
+      <button class="choice" data-min="20">20 min</button>
     </div>
     <label id="typing-wrap" class="check hidden"><input id="typing" type="checkbox"> Grown-up test: type instead of talking</label>
     <p id="setup-msg" class="msg"></p>
     <button id="start" class="big-btn" disabled>▶ Start</button>
-    <p class="small">Sessions last up to 10 minutes. Nothing your child says is saved.</p>
+    <p class="small">The app listens by itself after each line. Nothing your child says is saved. Stickers and progress numbers stay on this phone only.</p>
   </div>
 </section>
 
-<!-- 2. Practice -->
+<!-- 2. Classroom -->
 <section id="practice" class="screen hidden">
   <div class="topbar">
-    <span id="timer">10:00</span>
-    <button id="grownup-exit" class="tiny-btn" title="Grown-ups: press and hold">🔒 hold</button>
+    <span id="timer">15:00</span>
+    <span class="topbar-right">
+      <button id="pause" class="tiny-btn" title="Grown-ups: pause listening">⏸</button>
+      <button id="grownup-exit" class="tiny-btn" title="Grown-ups: press and hold">🔒 hold</button>
+    </span>
   </div>
 
-  <div class="forest">
-    <div class="audience">
-      <span class="animal">🦊</span><span class="animal" id="pip">🐰</span><span class="animal">🐻</span><span class="animal">🦔</span>
+  <div class="room">
+    <div class="board">Kidoo Class 🍎</div>
+
+    <div id="bubble" class="bubble">
+      <span id="bubble-name" class="bubble-name"></span>
+      <span id="bubble-text">…</span>
     </div>
-    <div class="logs">🪵🪵🪵🪵</div>
-    <div class="coach-row">
-      <span id="hoot" class="coach">🦉</span>
-      <div id="bubble" class="bubble">…</div>
+
+    <div id="picture" class="picture hidden">
+      <div id="pic-emoji" class="pic-emoji"></div>
+      <div id="pic-label" class="pic-label"></div>
+    </div>
+
+    <div class="people">
+      <div class="person" id="teacher">
+        <svg viewBox="0 0 200 260" aria-label="Miss Lily, the teacher">
+          <ellipse cx="100" cy="92" rx="70" ry="74" fill="#6b3e26"/>
+          <circle cx="100" cy="28" r="24" fill="#6b3e26"/>
+          <path d="M30 255 Q32 185 100 178 Q168 185 170 255 Z" fill="#3a9c8f"/>
+          <path d="M82 182 L100 222 L118 182 Z" fill="#fff"/>
+          <rect x="88" y="148" width="24" height="34" rx="8" fill="#f2c9a5"/>
+          <circle cx="100" cy="102" r="54" fill="#f2c9a5"/>
+          <path d="M48 92 Q60 46 100 46 Q140 46 152 92 Q140 70 100 66 Q62 68 48 92 Z" fill="#6b3e26"/>
+          <circle cx="47" cy="112" r="8" fill="#f2c9a5"/><circle cx="153" cy="112" r="8" fill="#f2c9a5"/>
+          <circle cx="47" cy="124" r="4" fill="#ffb547"/><circle cx="153" cy="124" r="4" fill="#ffb547"/>
+          <path d="M70 88 Q80 82 90 88" stroke="#5a3420" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <path d="M110 88 Q120 82 130 88" stroke="#5a3420" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <circle cx="80" cy="102" r="7" fill="#2b2b2b"/><circle cx="120" cy="102" r="7" fill="#2b2b2b"/>
+          <circle cx="82" cy="99" r="2.2" fill="#fff"/><circle cx="122" cy="99" r="2.2" fill="#fff"/>
+          <circle cx="68" cy="120" r="8" fill="#f4a3a3" opacity=".6"/><circle cx="132" cy="120" r="8" fill="#f4a3a3" opacity=".6"/>
+          <path d="M96 108 Q100 116 104 108" stroke="#d99a7a" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+          <ellipse class="mouth" cx="100" cy="130" rx="13" ry="4.5" fill="#b5524a"/>
+        </svg>
+        <div class="name">Miss Lily</div>
+      </div>
+
+      <div class="person" id="pip">
+        <svg class="pip-girl" viewBox="0 0 200 260" aria-label="Pip, a classmate">
+          <circle cx="40" cy="104" r="22" fill="#3b2418"/><circle cx="160" cy="104" r="22" fill="#3b2418"/>
+          <circle cx="52" cy="84" r="8" fill="#e8484f"/><circle cx="148" cy="84" r="8" fill="#e8484f"/>
+          <path d="M38 258 Q40 196 100 190 Q160 196 162 258 Z" fill="#ffc94a"/>
+          <path d="M100 210 l6 12 13 2 -10 9 3 13 -12 -7 -12 7 3 -13 -10 -9 13 -2 Z" fill="#fff" opacity=".9"/>
+          <rect x="90" y="162" width="20" height="30" rx="8" fill="#f5d0b0"/>
+          <circle cx="100" cy="116" r="52" fill="#f5d0b0"/>
+          <path d="M48 112 Q46 60 100 58 Q154 60 152 112 Q146 84 126 78 Q112 92 84 86 Q60 90 48 112 Z" fill="#3b2418"/>
+          <circle cx="80" cy="118" r="9" fill="#2b2b2b"/><circle cx="120" cy="118" r="9" fill="#2b2b2b"/>
+          <circle cx="83" cy="114" r="3" fill="#fff"/><circle cx="123" cy="114" r="3" fill="#fff"/>
+          <circle cx="70" cy="134" r="2" fill="#c98a64"/><circle cx="76" cy="138" r="2" fill="#c98a64"/>
+          <circle cx="130" cy="134" r="2" fill="#c98a64"/><circle cx="124" cy="138" r="2" fill="#c98a64"/>
+          <circle cx="66" cy="132" r="9" fill="#f4a3a3" opacity=".55"/><circle cx="134" cy="132" r="9" fill="#f4a3a3" opacity=".55"/>
+          <ellipse class="mouth" cx="100" cy="144" rx="12" ry="5" fill="#b5524a"/>
+        </svg>
+        <svg class="pip-boy" viewBox="0 0 200 260" aria-label="Pip, a classmate">
+          <path d="M38 258 Q40 196 100 190 Q160 196 162 258 Z" fill="#4a8fe0"/>
+          <path d="M70 200 L100 230 L130 200" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/>
+          <rect x="90" y="162" width="20" height="30" rx="8" fill="#f5d0b0"/>
+          <circle cx="47" cy="120" r="9" fill="#f5d0b0"/><circle cx="153" cy="120" r="9" fill="#f5d0b0"/>
+          <circle cx="100" cy="116" r="52" fill="#f5d0b0"/>
+          <path d="M48 108 Q44 58 100 56 Q158 58 152 108 Q150 86 136 80 Q130 92 112 84 Q100 94 86 84 Q70 94 62 82 Q50 90 48 108 Z" fill="#7a4a24"/>
+          <path d="M70 102 Q80 97 90 102" stroke="#5a3420" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <path d="M110 102 Q120 97 130 102" stroke="#5a3420" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <circle cx="80" cy="118" r="9" fill="#2b2b2b"/><circle cx="120" cy="118" r="9" fill="#2b2b2b"/>
+          <circle cx="83" cy="114" r="3" fill="#fff"/><circle cx="123" cy="114" r="3" fill="#fff"/>
+          <circle cx="66" cy="132" r="9" fill="#f4a3a3" opacity=".5"/><circle cx="134" cy="132" r="9" fill="#f4a3a3" opacity=".5"/>
+          <ellipse class="mouth" cx="100" cy="144" rx="12" ry="5" fill="#b5524a"/>
+        </svg>
+        <div class="name">Pip</div>
+      </div>
     </div>
   </div>
 
   <div class="talk-area">
-    <button id="mic" class="mic" disabled aria-label="Hold to talk">🎤</button>
-    <p id="mic-hint" class="mic-hint">Hold to talk</p>
+    <button id="listen" class="listen" aria-label="Talk">👂</button>
+    <p id="status" class="status">…</p>
     <p id="heard" class="heard"></p>
     <form id="type-form" class="type-form hidden">
       <input id="type-text" type="text" placeholder="Type what the child would say…" autocomplete="off">
@@ -62,19 +154,34 @@
 <!-- 3. Finished -->
 <section id="done" class="screen hidden">
   <div class="card">
-    <div class="stars">🌟🌟🌟</div>
-    <h2>Brilliant job!</h2>
+    <div id="sticker-new" class="sticker-new">⭐</div>
+    <h2>Great work today!</h2>
+    <p id="sticker-count" class="grownup"></p>
+    <div id="sticker-book" class="sticker-book"></div>
+
     <div class="grownup-box">
       <h3>For grown-ups</h3>
+      <table class="skills">
+        <tr><td>💬 Started a conversation</td><td id="sk-started">0</td></tr>
+        <tr><td>❓ Asked Pip a question</td><td id="sk-asked">0</td></tr>
+        <tr><td>🗣️ Full answers (not one word)</td><td id="sk-full">0</td></tr>
+        <tr><td>👂 Listened & reacted to Pip</td><td id="sk-react">0</td></tr>
+        <tr><td>🎤 Talks to the class</td><td id="sk-talks">0</td></tr>
+      </table>
       <p><b>Topic:</b> <span id="sum-topic"></span></p>
       <p><b>Real-life mission:</b> <span id="sum-mission"></span></p>
+      <p><b>Tip for home:</b> <span id="sum-tip"></span></p>
+      <div id="progress-wrap">
+        <p><b>Progress (last sessions):</b></p>
+        <table id="progress" class="progress"></table>
+      </div>
       <p><b>The whole conversation:</b></p>
       <div id="sum-conv" class="conv"></div>
       <p id="sum-models" class="small"></p>
       <button id="copy-conv" class="tiny-btn">📋 Copy conversation</button> <span id="copy-msg" class="small"></span>
-      <p class="small">This summary is only on this screen. It is not saved anywhere.</p>
+      <p class="small">The conversation is only on this screen and is not saved. Only the numbers and stickers are kept on this phone.</p>
     </div>
-    <button id="again" class="big-btn">↻ Practise again</button>
+    <button id="again" class="big-btn">↻ Back to start</button>
   </div>
 </section>
 
@@ -89,6 +196,6 @@
   </div>
 </section>
 
-<script src="app.js?v=5"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>
