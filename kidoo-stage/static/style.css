@@ -109,3 +109,13 @@ table.skills td { padding: 4px 2px; border-bottom: 1px solid #dbe9e4; }
 table.skills td:last-child { text-align: right; font-weight: 600; font-size: 1.1rem; }
 table.progress th, table.progress td { padding: 3px 2px; text-align: center; border-bottom: 1px solid #dbe9e4; }
 @keyframes spinpop { 0% { transform: scale(.2) rotate(-180deg); opacity: 0; } 70% { transform: scale(1.2) rotate(10deg); } 100% { transform: scale(1) rotate(0); opacity: 1; } }
+
+.approach-link { color: #3a9c8f; font-weight: 600; text-decoration: none; }
+.warn { background: #fff1e6; color: #8a4b12; border-radius: 12px; padding: 8px 10px; text-align: left; font-size: .9rem; }
+.once-note { background: #eef3ff; border-radius: 14px; padding: 10px 12px; text-align: left; font-size: .92rem; margin: 10px 0; }
+.send-row { display: flex; gap: 8px; align-items: center; }
+.send-row .big-btn { flex: 1; margin: 0; font-size: 1.15rem; padding: 14px; }
+ul.support { margin: 4px 0 10px; padding-left: 20px; }
+details { margin: 8px 0; }
+.saved-list button { display: block; width: 100%; margin: 6px 0; text-align: left; }
+.saved-view { white-space: pre-wrap; text-align: left; background: #fff; border-radius: 12px; padding: 10px; max-height: 55vh; overflow-y: auto; font-family: inherit; font-size: .85rem; user-select: text; -webkit-user-select: text; }

@@ -21,6 +21,9 @@
   const loadProfiles = () => { try { return JSON.parse(store.get("kidoo_profiles") || "[]"); } catch { return []; } };
   const saveProfiles = () => store.set("kidoo_profiles", JSON.stringify(profiles));
   let profiles = loadProfiles();
+  if (!store.get("kidoo_mig_hf")) {                     // hands-free is now the default for everyone
+    profiles.forEach((p) => (p.talkMode = "handsfree")); saveProfiles(); store.set("kidoo_mig_hf", "1");
+  }
   let currentId = store.get("kidoo_current") || (profiles[0] && profiles[0].id) || null;
   const current = () => profiles.find((p) => p.id === currentId) || null;
   let editing = null, form = {};
@@ -51,7 +54,13 @@
   }
   function openForm(p) {
     editing = p;
-    form = p ? { talkMode: "tap", ...p } : { nick: "", age: 5, gender: "", talkMode: "tap", avatar: AVATARS[profiles.length % AVATARS.length] };
+    form = p ? { talkMode: "handsfree", ...p } : { nick: "", age: 5, gender: "", talkMode: "handsfree", email: "", keepReports: false, avatar: AVATARS[profiles.length % AVATARS.length] };
+    $("pf-email").value = form.email || "";
+    $("pf-keep").checked = !!form.keepReports;
+    $("pf-saved-wrap").classList.toggle("hidden", !(p && (p.reports || []).length));
+    $("pf-saved-n").textContent = p ? (p.reports || []).length : 0;
+    $("pf-saved").onclick = () => p && openSaved(p);
+    $("pf-saved-del").onclick = () => { if (p) { p.reports = []; saveProfiles(); $("pf-saved-wrap").classList.add("hidden"); } };
     $("profile-form").classList.remove("hidden");
     $("pf-delete").classList.toggle("hidden", !p);
     $("pf-nick").value = form.nick;
@@ -70,6 +79,9 @@
   $("pf-cancel").onclick = () => { if (profiles.length) $("profile-form").classList.add("hidden"); };
   $("pf-save").onclick = () => {
     form.nick = $("pf-nick").value.trim().slice(0, 15);
+    form.email = $("pf-email").value.trim().slice(0, 120);
+    form.keepReports = $("pf-keep").checked;
+    if (!form.keepReports) form.reports = [];          // turning it off deletes saved reports
     if (!form.gender) { $("setup-msg").textContent = "Please choose boy or girl."; return; }
     $("setup-msg").textContent = "";
     if (editing) Object.assign(editing, form);
@@ -108,6 +120,7 @@
   renderProfiles(); refreshStart();
   fetch("/api/config").then((r) => r.json()).then((c) => {
     if (c.text_test_mode) $("typing-wrap").classList.remove("hidden");
+    if (c.warnings && c.warnings.length) { $("server-warn").textContent = "⚠️ " + c.warnings.join(" "); $("server-warn").classList.remove("hidden"); }
   }).catch(() => {});
 
   async function api(path, opts = {}) {
@@ -129,10 +142,10 @@
       getAudioCtx();                       // unlock audio on this tap
       try { await ensureMic(); } catch (e) { if (!typing) throw e; }
       const prof = current();
-      talkMode = prof.talkMode === "handsfree" ? "handsfree" : "tap";
+      talkMode = prof.talkMode === "tap" ? "tap" : "handsfree";
       const data = await api("/api/start", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ age: prof.age, minutes, gender: prof.gender }),
+        body: JSON.stringify({ age: prof.age, minutes, gender: prof.gender, history: (prof.history || []).slice(-6) }),
       });
       store.set("kidoo_pw", password); store.set("kidoo_min", String(minutes));
       $("pip").classList.toggle("boy", prof.gender === "boy");
@@ -196,7 +209,7 @@
     if (stream) return;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    } catch { throw new Error("Please allow the microphone, then press Start again."); }
+    } catch (e) { logError("microphone: " + (e && e.name)); throw new Error("Please allow the microphone, then press Start again."); }
   }
 
   // Ready-made sounds from the server: "Your turn!" and little "Ooh!" / "Mm-hm!" fillers.
@@ -342,7 +355,7 @@
       waits.push({ total: Math.round(performance.now() - sentAt), ...(data.timing || {}) });
       $("heard").textContent = data.heard ? `“${data.heard}”` : "";
       await handleResponse(data);
-    } catch (e) { showLine({ speaker: "teacher", text: e.message }); setBusy(false); setStatus("idle", "Tap 🎤 to try again."); }
+    } catch (e) { logError("turn failed: " + e.message); showLine({ speaker: "teacher", text: e.message }); setBusy(false); setStatus("idle", "Tap 🎤 to try again."); }
   }
 
   // Typed turns (grown-up test mode)
@@ -361,7 +374,7 @@
       waits.push({ total: Math.round(performance.now() - sentAt), ...(data.timing || {}) });
       $("heard").textContent = `“${text}”`;
       await handleResponse(data);
-    } catch (err) { showLine({ speaker: "teacher", text: err.message }); setBusy(false); }
+    } catch (err) { logError("typed turn failed: " + err.message); showLine({ speaker: "teacher", text: err.message }); setBusy(false); }
   };
 
   function setBusy(b) {
@@ -468,17 +481,17 @@
   }
 
   // ---------------- Grown-up screens ----------------
+  let reportText = "", reportForEmail = "";
   function showDone(sum) {
     const prof = current();
     const sk = sum.skills || {};
-    // keep only numbers + stickers on this phone
+    // Numbers + stickers stay on this phone (no words). Reports only if the parent turned "Keep reports" on.
     if (prof && sum.conversation && sum.conversation.length > 3) {
       if (pendingSticker) prof.stickers = [...(prof.stickers || []), pendingSticker];
       prof.history = [...(prof.history || []), {
         d: new Date().toISOString().slice(0, 10), q: sk.asked_question || 0, f: sk.full_answer || 0,
         s: sk.started_conversation || 0, r: sk.reacted_to_pip || 0, t: sum.talks || 0,
       }].slice(-30);
-      saveProfiles();
     }
     $("sticker-new").textContent = pendingSticker || "⭐";
     $("sticker-new").classList.toggle("hidden", !pendingSticker);
@@ -492,7 +505,16 @@
     $("sk-full").textContent = sk.full_answer || 0;
     $("sk-react").textContent = sk.reacted_to_pip || 0;
     $("sk-talks").textContent = sum.talks || 0;
-    $("sum-topic").textContent = sum.topic || "—";
+    const sup = sum.support || [];
+    $("sum-support").innerHTML = "";
+    (sup.length ? sup : [{ step: "No practice steps finished yet", label: "" }]).forEach((x) => {
+      const li = document.createElement("li"); li.textContent = x.label ? `${cap(x.step)}: ${x.label}` : x.step; $("sum-support").appendChild(li);
+    });
+    const an = sum.analysis || {};
+    $("an-strengths").textContent = an.strengths || "—";
+    $("an-help").textContent = an.needed_help || "—";
+    $("an-trend").textContent = an.trend || "—";
+    $("an-goal").textContent = an.next_goal || "—";
     $("sum-mission").textContent = sum.mission || "—";
     $("sum-tip").textContent = sum.home_tip || "—";
 
@@ -511,18 +533,109 @@
       : "";
     const m = sum.models || {};
     $("sum-models").textContent = Object.keys(m).length ? "AI: " + Object.entries(m).map(([k, v]) => `${k} ×${v}`).join(", ") : "";
+    const errs = [...(sum.errors || []), ...clientErrors.slice(-10)];
+    $("sum-errors").innerHTML = "";
+    (errs.length ? errs : ["No errors"]).forEach((e) => { const li = document.createElement("li"); li.textContent = e; $("sum-errors").appendChild(li); });
+    clientErrors = [];
+
+    reportText = buildReport(sum, prof, sup, an, errs);
+    reportForEmail = reportText.length > 6000
+      ? reportText.slice(0, reportText.indexOf("--- The whole conversation ---")) +
+        "--- The whole conversation ---\n(Too long for an email link — use “Share…” in the app to send the full conversation.)\n"
+      : reportText;
+    if (prof && prof.keepReports) {
+      prof.reports = [...(prof.reports || []), { d: new Date().toLocaleString(), text: reportText }].slice(-20);
+    }
+    if (prof) saveProfiles();
+    $("kept-note").classList.toggle("hidden", !(prof && prof.keepReports));
+    $("send-email").textContent = prof && prof.email ? "📧 Email report" : "📧 Email report (add email in profile)";
     $("copy-msg").textContent = "";
     show("done");
   }
-  $("copy-conv").onclick = async () => {
-    const text = Array.from($("sum-conv").children).map((p) => p.textContent).join("\n") + "\n\n" + $("sum-timing").textContent + "\n" + $("sum-models").textContent;
-    try { await navigator.clipboard.writeText(text); $("copy-msg").textContent = "Copied ✓"; }
-    catch {
-      const r = document.createRange(); r.selectNodeContents($("sum-conv"));
-      const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
-      $("copy-msg").textContent = "Selected — press copy";
-    }
+
+  const cap = (x) => (x ? x[0].toUpperCase() + x.slice(1) : x);
+  function buildReport(sum, prof, sup, an, errs) {
+    const sk = sum.skills || {};
+    const who = prof && prof.nick ? prof.nick : "your child";
+    const L = [];
+    L.push(`Kidoo Class — practice report for ${who} — ${new Date().toLocaleDateString()}`);
+    L.push("This report was sent once from Kidoo Class. Kidoo does not keep a copy.");
+    L.push("");
+    L.push("--- Skills today ---");
+    L.push(`Started a conversation: ${sk.started_conversation || 0}`);
+    L.push(`Asked Pip a question: ${sk.asked_question || 0}`);
+    L.push(`Full answers: ${sk.full_answer || 0}`);
+    L.push(`Listened & reacted to Pip: ${sk.reacted_to_pip || 0}`);
+    L.push(`Talks to the class: ${sum.talks || 0}`);
+    L.push("");
+    L.push("--- How much help was needed ---");
+    (sup.length ? sup : [{ step: "no practice steps finished", label: "" }]).forEach((x) => L.push(`• ${cap(x.step)}${x.label ? ": " + x.label : ""}`));
+    L.push("");
+    L.push("--- Analysis ---");
+    L.push(`Strengths: ${an.strengths || "—"}`);
+    L.push(`Where help was needed: ${an.needed_help || "—"}`);
+    L.push(`Compared with earlier sessions: ${an.trend || "—"}`);
+    L.push(`Goal for next time: ${an.next_goal || "—"}`);
+    L.push("");
+    L.push(`Real-life mission: ${sum.mission || "—"}`);
+    L.push(`Tip for home: ${sum.home_tip || "—"}`);
+    L.push("");
+    L.push("--- The whole conversation ---");
+    (sum.conversation || []).forEach((t) => L.push(t));
+    L.push("");
+    L.push("--- Diagnostics ---");
+    L.push($("sum-timing").textContent || "");
+    L.push($("sum-models").textContent || "");
+    errs.forEach((e) => L.push("• " + e));
+    L.push("");
+    L.push("How Kidoo teaches: social-skills training (explain → model → practise → feedback → real-life practice), inspired by Hanen's Observe-Wait-Listen and least-to-most prompting. Not a therapy or diagnostic tool.");
+    return L.join("\n");
+  }
+
+  $("send-email").onclick = () => {
+    const prof = current();
+    const to = prof && prof.email ? encodeURIComponent(prof.email) : "";
+    const subject = encodeURIComponent(`Kidoo Class report — ${new Date().toLocaleDateString()}`);
+    window.location.href = `mailto:${to}?subject=${subject}&body=${encodeURIComponent(reportForEmail)}`;
   };
+  $("send-share").onclick = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: "Kidoo Class report", text: reportText });
+      else { await navigator.clipboard.writeText(reportText); $("copy-msg").textContent = "Copied ✓ — paste it into an email"; }
+    } catch (e) { if (e && e.name !== "AbortError") logError("share failed: " + e.message); }
+  };
+  $("copy-conv").onclick = async () => {
+    try { await navigator.clipboard.writeText(reportText); $("copy-msg").textContent = "Copied ✓"; }
+    catch { $("copy-msg").textContent = "Couldn't copy — use Share…"; }
+  };
+
+  // Saved reports (only when the parent chose "Keep reports on this phone")
+  function openSaved(prof) {
+    const list = $("saved-list"); list.innerHTML = "";
+    $("saved-view").classList.add("hidden");
+    (prof.reports || []).slice().reverse().forEach((r) => {
+      const b = document.createElement("button"); b.className = "tiny-btn"; b.textContent = "📄 " + r.d;
+      b.onclick = () => { $("saved-view").textContent = r.text; $("saved-view").classList.remove("hidden"); };
+      list.appendChild(b);
+    });
+    if (!(prof.reports || []).length) list.textContent = "No saved reports.";
+    show("saved");
+  }
+  $("saved-back").onclick = () => show("setup");
+
+  // Errors on the phone: shown in Diagnostics and sent to the server log (no child words).
+  let clientErrors = [];
+  function logError(msg) {
+    msg = String(msg).slice(0, 200);
+    clientErrors.push("phone: " + msg);
+    try {
+      fetch("/api/client_log", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Password": password },
+        body: JSON.stringify({ message: msg, session_id: sessionId }) }).catch(() => {});
+    } catch {}
+  }
+  window.addEventListener("error", (e) => logError(`${e.message} (${(e.filename || "").split("/").pop()}:${e.lineno})`));
+  window.addEventListener("unhandledrejection", (e) => logError("promise: " + ((e.reason && e.reason.message) || e.reason)));
+
   $("again").onclick = () => { renderProfiles(); show("setup"); };
   $("parent-ok").onclick = () => show("setup");
 

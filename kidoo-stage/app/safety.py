@@ -53,6 +53,9 @@ BANNED_OUTPUT = [
     r"best friend", r"\bsecret\b", r"don'?t tell", r"\bonly (i|me)\b", r"love you",
     r"https?://", r"www\.", r"\b\d{4,}\b", r"\baddress\b", r"\bphone number\b",
     r"\bschool'?s name\b", r"\bwhere do you live\b", r"\bsurname\b", r"\blast name\b",
+    # no promises of presence or relationship
+    r"stay with you", r"\bi'?ll (always )?be (here|there) for you", r"\bi will always\b", r"wait for you",
+    r"\bmiss you\b", r"come back and play", r"play again",
 ]
 
 

@@ -13,4 +13,5 @@ COPY --chown=user app ./app
 COPY --chown=user static ./static
 
 EXPOSE 7860
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+# Render tells the app which port to use in $PORT; 7860 is only a fallback for local runs.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

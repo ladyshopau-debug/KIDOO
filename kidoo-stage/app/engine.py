@@ -6,23 +6,27 @@ import logging
 import re
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 from . import safety
 from . import llm as llm_module
-from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE,
-                       CLOSING_LINE, OPENING, PHASE_OPENERS, PICTURES, CORRECTION_GAP, WRAP_WARNING_SECONDS,
-                       TOPICS, SKILL_KEYS, talk_goal,
-                       Session, min_turns, max_turns, line_words, system_prompt, turn_prompt,
-                       pip_question_prompt, wrapup_prompt)
+from .pictures import PICTURES, find_picture
+from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE, CLOSING_LINE,
+                       SAFE_PAUSE_LINE, OPENING, PHASE_OPENERS, CORRECTION_GAP, WRAP_WARNING_SECONDS, CHAT_TOPICS,
+                       TALK_TOPICS, SKILL_KEYS, HELP_TEXT, PIP_MISTAKE_NOW, PIP_MISTAKE_FOLLOW, Session, min_turns,
+                       max_turns, line_words, system_prompt, turn_prompt, pip_question_prompt, wrapup_prompt)
 
 llm = llm_module  # replaced by a fake in tests
 log = logging.getLogger("kidoo")
-_pool = ThreadPoolExecutor(max_workers=8)
 WHO = {"teacher": COACH, "miss lily": COACH, "lily": COACH, "pip": FRIEND}
 BYE = re.compile(r"\b(bye|goodbye|good bye|see you|see ya|cya|ciao)\b", re.I)
+STOP = re.compile(r"\b(stop|that'?s enough|enough for today|i'?m done|i'?m finished|no more|i want to go|i wanna go|"
+                  r"i want to stop|go to bed|that'?s all for today)\b", re.I)
+QUESTION_START = re.compile(r"^(what|why|how|where|when|who|which|do|does|did|can|could|are|is|have|has|will|would|wanna|want)\b", re.I)
+GREETING = re.compile(r"\b(hi|hello|hey|g'?day|good morning|my name is|i'?m [a-z]+)\b", re.I)
+INTERJECTION = re.compile(r"^(cool|wow|whoa|awesome|yay|nice|ooh)\b[,!.]*\s*([A-Z][a-z]+[,!.]\s*)?", re.I)
 
 
+# ---------------------------------------------------------------- helpers
 def line(speaker, text, event=None, picture=None):
     return {"speaker": speaker, "text": text, "event": event, "picture": picture}
 
@@ -37,7 +41,7 @@ def _names(s: Session) -> dict:
             "name_space": f" {s.kid_name}" if s.kid_name else "",
             "name_or_them": s.kid_name or "them",
             "topic": s.topic or "something you love",
-            "goal": talk_goal(s),
+            "talk_topic": s.talk_topic or "something you love",
             "pip_question": s.pip_question}
 
 
@@ -52,14 +56,7 @@ def _opener(s: Session, key: str) -> list:
 def _go(s: Session, phase_key: str):
     s.phase_key = phase_key
     s.turns_in_phase = 0
-
-
-def new_session(age: int, minutes: int = 15, gender: str = "girl") -> tuple[Session, list]:
-    age = 5 if age <= 5 else 7
-    minutes = max(5, min(30, int(minutes or 15)))
-    gender = "boy" if str(gender).lower() == "boy" else "girl"
-    s = Session(id=uuid.uuid4().hex, age=age, started=time.time(), minutes=minutes, gender=gender)
-    return s, [_say(s, sp, t) for sp, t in OPENING]
+    s.help_level = 0
 
 
 def _end(s: Session, reason: str):
@@ -81,32 +78,31 @@ def _clean_name(raw):
     return w[:15].capitalize() if len(w) >= 2 else None
 
 
-def _track(s: Session, r):
-    m = r.get("_model", "none (backup lines)") if isinstance(r, dict) and r else "none (backup lines)"
-    s.models[m] = s.models.get(m, 0) + 1
+def new_session(age: int, minutes: int = 15, gender: str = "girl", history=None) -> tuple[Session, list]:
+    age = 5 if age <= 5 else 7
+    minutes = max(5, min(30, int(minutes or 15)))
+    gender = "boy" if str(gender).lower() == "boy" else "girl"
+    s = Session(id=uuid.uuid4().hex, age=age, started=time.time(), minutes=minutes, gender=gender)
+    s.history = [h for h in (history or []) if isinstance(h, dict)][-6:]
+    s.talk_topic = TALK_TOPICS[0]
+    return s, [_say(s, sp, t) for sp, t in OPENING]
 
 
-def _ask(s: Session, system: str, user: str, temperature=0.7) -> dict:
+# ---------------------------------------------------------------- AI call
+def _ask(s: Session, system: str, user: str, temperature=0.8) -> dict:
     try:
         r = llm.chat_json(system, user, temperature=temperature)
-    except Exception:
+    except Exception as e:
+        s.errors.append(f"AI call failed: {type(e).__name__}")
         r = {}
     r = r if isinstance(r, dict) else {}
-    _track(s, r)
+    m = r.get("_model", "none (backup lines)") if r else "none (backup lines)"
+    s.models[m] = s.models.get(m, 0) + 1
     return r
 
 
-def _classify(s: Session, text: str) -> str:
-    try:
-        r = llm.chat_json(safety.CLASSIFIER_PROMPT.format(age=s.age, stage_goal=s.phase.goal),
-                          f'Child said: "{text}"', temperature=0.0, fast=True)
-        cat = r.get("category", "on_task")
-        return cat if cat in {"on_task", "off_topic", "unsafe", "distress"} else "on_task"
-    except Exception:
-        return "on_task"
-
-
-def _lines_from(s: Session, r: dict, picture=None) -> list:
+def _lines_from(s: Session, r: dict) -> list:
+    """Validated lines from the AI (max 2). Nothing is added to the transcript yet."""
     out = []
     for item in (r.get("lines") or [])[:2]:
         if not isinstance(item, dict):
@@ -116,23 +112,42 @@ def _lines_from(s: Session, r: dict, picture=None) -> list:
             continue
         safe, reason = safety.check_output(str(item.get("say") or ""), s.age, line_words(s.age) + 6)
         if safe:
-            out.append(_say(s, speaker, safe, picture=picture if not out else None))
+            out.append([speaker, safe])
         else:
             log.info("line replaced: phase=%s reason=%s", s.phase_key, reason)
     return out
 
 
-def _picture(s: Session, r: dict):
-    key = str(r.get("picture") or "").strip().lower()
-    if key in PICTURES and key != s.last_picture:
-        s.last_picture = key
-        emoji, label = PICTURES[key]
-        return {"emoji": emoji, "label": label}
-    return None
+def _kid_addressed_pip(s: Session, text: str) -> bool:
+    if re.search(r"\b(pip|peep|pep)\b", text, re.I):
+        return True
+    last = next((sp for sp, _ in reversed(s.transcript[:-1]) if sp != "child"), None)
+    is_q = "?" in text or bool(QUESTION_START.match(text.strip()))
+    return s.phase_key == "chat" and is_q and last == FRIEND
 
 
-QUESTION_START = re.compile(r"^(what|why|how|where|when|who|which|do|does|did|can|could|are|is|have|has|will|would|wanna|want)\b", re.I)
-GREETING = re.compile(r"\b(hi|hello|hey|g'?day|good morning|my name is|i'?m [a-z]+)\b", re.I)
+def _vary_pip(s: Session, lines: list):
+    """Pip shouldn't open every line with 'Cool!' — drop a repeated interjection."""
+    prev = [t for sp, t in s.transcript if sp == FRIEND][-3:]
+    used = {INTERJECTION.match(p).group(1).lower() for p in prev if INTERJECTION.match(p)}
+    for l in lines:
+        if l[0] == FRIEND:
+            m = INTERJECTION.match(l[1])
+            if m and (m.group(1).lower() in used or m.group(1).lower() in ("cool", "wow")):
+                rest = l[1][m.end():].strip()
+                if rest:
+                    l[1] = rest[0].upper() + rest[1:]
+
+
+def _drop_dangling_question(lines: list):
+    """When the activity is about to change, don't leave a question hanging."""
+    while lines and lines[-1][1].rstrip().endswith("?"):
+        parts = re.split(r"(?<=[.!?])\s+", lines[-1][1].strip())
+        keep = [p for p in parts if not p.endswith("?")]
+        if keep:
+            lines[-1][1] = " ".join(keep)
+            break
+        lines.pop()
 
 
 def _count_skills(s: Session, text: str, r: dict):
@@ -151,13 +166,15 @@ def _count_skills(s: Session, text: str, r: dict):
 
 
 def _wrapup(s: Session, lead_in: list | None = None) -> list:
-    """Feedback + mission from Miss Lily, then Pip says bye. The session ends when the kid says bye."""
+    """Feedback + mission + sticker from Miss Lily, then Pip says bye. Ends when the kid says bye (or soon after)."""
     out = list(lead_in or [])
-    r = _ask(s, system_prompt(s), wrapup_prompt(s))
+    r = _ask(s, system_prompt(s), wrapup_prompt(s), 0.7)
     fb, _ = safety.check_output(str(r.get("say") or ""), s.age, 60)
     out.append(_say(s, COACH, fb or "You worked really hard today. This week, try saying hi to someone and asking them a question!"))
-    s.mission = str(r.get("mission") or f"Say hi to someone and tell them about {s.topic or 'something you love'}.")[:160]
-    s.home_tip = str(r.get("home_tip") or "Ask your child one question about their day, then let them ask you one back.")[:200]
+    s.mission = str(r.get("mission") or "Say hi to someone and ask them a question.")[:160]
+    s.home_tip = str(r.get("home_tip") or "Ask your child one question about their day, then let them ask you one back.")[:240]
+    a = r.get("analysis") if isinstance(r.get("analysis"), dict) else {}
+    s.analysis = {k: str(a.get(k) or "")[:600] for k in ("strengths", "needed_help", "trend", "next_goal")}
     s.wrapping_up = True
     out += _opener(s, "sticker")
     out[-1]["event"] = "sticker"
@@ -165,12 +182,12 @@ def _wrapup(s: Session, lead_in: list | None = None) -> list:
     return out + _opener(s, "goodbye")
 
 
+# ---------------------------------------------------------------- one turn
 def handle_turn(s: Session, child_text: str) -> list:
     if s.ended:
         return []
     elapsed = time.time() - s.started
     limit = s.minutes * 60
-
     if elapsed > limit + 180:            # hard stop, even mid-goodbye
         _end(s, "time_up")
         return [_say(s, COACH, CLOSING_LINE.format(**_names(s)), event="end")]
@@ -188,72 +205,156 @@ def handle_turn(s: Session, child_text: str) -> list:
         _end(s, "parent_needed")
         return [_say(s, COACH, DISTRESS_LINE, event="parent_needed")]
 
-    if k == "goodbye" and BYE.search(text):
+    # Goodbye: end on "bye" (or a second "stop").
+    if k == "goodbye" and (BYE.search(text) or STOP.search(text)):
         _end(s, "finished")
         return [_say(s, COACH, CLOSING_LINE.format(**_names(s)), event="end")]
 
-    correction_ok = (k in ("meet", "chat", "plan", "checkin")
+    # The kid wants to stop: finish warmly right now, in any phase.
+    if k != "goodbye" and (STOP.search(text) or (BYE.search(text) and k not in ("meet",))):
+        return _wrapup(s, _opener(s, "stop_ack"))
+
+    # Build the instruction for this turn.
+    extra = ""
+    if k == "chat" and s.pip_mistake_pending:
+        extra = PIP_MISTAKE_FOLLOW.format(name=s.kid_name or "the kid", mistake=s.pip_mistake_pending,
+                                          help=HELP_TEXT[min(3, s.mistake_turns + 1)])
+    elif (k == "chat" and s.turns_in_phase == 2 and s.pip_mistakes < (1 if s.round == 1 else 2)
+          and s.kid_name):
+        extra = PIP_MISTAKE_NOW.format(name=s.kid_name)
+    addressed_pip = _kid_addressed_pip(s, text)
+    if addressed_pip:
+        extra += " The kid spoke to PIP: the FIRST line must be Pip answering."
+    correction_ok = (k in ("meet", "chat", "plan", "checkin") and not s.pip_mistake_pending
                      and s.total_turns - s.last_correction_turn >= CORRECTION_GAP)
-    f_cat = _pool.submit(_classify, s, text)
-    f_reply = _pool.submit(_ask, s, system_prompt(s), turn_prompt(s, correction_ok), 0.8)
-    cat = f_cat.result()
-    log.info("turn: phase=%s turn=%d category=%s", k, s.turns_in_phase, cat)
+
+    r = _ask(s, system_prompt(s), turn_prompt(s, correction_ok, extra))
+    lines = _lines_from(s, r)
+    if addressed_pip and lines and lines[0][0] != FRIEND:
+        # Enforce: when the kid talks to Pip, Pip answers. Ask once more, then reorder if needed.
+        r2 = _ask(s, system_prompt(s), turn_prompt(s, correction_ok, extra + " IMPORTANT: Pip must answer first."))
+        lines2 = _lines_from(s, r2)
+        if lines2 and lines2[0][0] == FRIEND:
+            r, lines = r2, lines2
+        elif any(sp == FRIEND for sp, _ in lines):
+            lines.sort(key=lambda l: l[0] != FRIEND)
+
+    cat = r.get("safety", "on_task") if r else "unknown"
+    log.info("turn: phase=%s turn=%d safety=%s", k, s.turns_in_phase, cat)
 
     if cat == "distress":
         _end(s, "parent_needed")
         return [_say(s, COACH, DISTRESS_LINE, event="parent_needed")]
-
-    r = f_reply.result()
+    if r.get("wants_to_stop") is True and k not in ("goodbye", "checkin"):
+        return _wrapup(s, _opener(s, "stop_ack"))
+    if not r:
+        # The AI didn't answer at all: say something safe, never an unchecked line.
+        return [_say(s, COACH, SAFE_PAUSE_LINE)]
     if cat in ("off_topic", "unsafe"):
         out = [_say(s, COACH, REDIRECT_LINE if cat == "off_topic" else UNSAFE_LINE)]
-    else:
-        s.kid_name = s.kid_name or _clean_name(r.get("kid_name"))
-        if k in ("meet", "chat") and not s.topic:
-            s.topic = _clean_topic(r.get("topic"))
-        if r.get("corrected") and correction_ok:
-            s.last_correction_turn = s.total_turns
-        _count_skills(s, text, r)
-        out = _lines_from(s, r, _picture(s, r)) or [_say(s, *FALLBACK)]
+        if s.turns_in_phase >= max_turns(s):
+            out += _advance(s, k, {}, force=True)
+        return out
+
+    # On task.
+    s.kid_name = s.kid_name or _clean_name(r.get("kid_name"))
+    if k in ("meet", "chat") and not s.topic:
+        s.topic = _clean_topic(r.get("topic"))
+    if r.get("corrected") and correction_ok:
+        s.last_correction_turn = s.total_turns
+    _count_skills(s, text, r)
+
+    # Pip's deliberate mistake: start / follow up.
+    if extra.startswith("SPECIAL THIS TURN (learning by teaching)"):
+        if r.get("pip_mistake") and str(r.get("pip_mistake")).lower() != "null":
+            s.pip_mistake_pending = str(r.get("pip_mistake"))[:120]
+            s.pip_mistakes += 1
+            s.mistake_turns = 0
+    elif s.pip_mistake_pending and k == "chat":
+        s.mistake_turns += 1
+        if r.get("step_done") or s.mistake_turns >= 3:
+            s.support_log.append(("fixing Pip's mistake", min(3, max(int(r.get("support_used") or 0), s.mistake_turns - 1))))
+            s.pip_mistake_pending = None
+
+    _vary_pip(s, lines)
+    transition = _will_advance(s, k, r)
+    if transition:
+        _drop_dangling_question(lines)
+    pic = None
+    key = find_picture(text, *(t for _, t in lines))
+    if key and key != s.last_picture and key in PICTURES:
+        s.last_picture = key
+        pic = {"emoji": PICTURES[key][0], "label": PICTURES[key][1]}
+    out = [_say(s, sp, t, picture=pic if i == 0 else None) for i, (sp, t) in enumerate(lines)] or [_say(s, *FALLBACK)]
 
     # Time: a warning near the end, then a warm wrap-up (never a sudden cut).
-    if not s.wrapping_up and k not in ("goodbye",):
+    if not s.wrapping_up and k != "goodbye":
         if elapsed > limit:
+            _drop_dangling_question_out(s, out)
             return _wrapup(s, out + [_say(s, COACH, "Oh, look at the time! That's all for today.")])
         if elapsed > limit - WRAP_WARNING_SECONDS and k in ("meet", "chat") and not s.warned:
             s.warned = True
             out += _opener(s, "time_warning")
 
-    if cat in ("off_topic", "unsafe"):
-        if s.turns_in_phase < max_turns(s):
-            return out
-        r = {}   # stuck off-topic too long: move on below
+    if transition:
+        if k == "stage" and r.get("step_done"):
+            out[0]["event"] = "clap"          # applause only for a real talk
+        out += _advance(s, k, r)
+    elif k in ("plan", "stage"):
+        s.help_level = min(3, s.help_level + 1)     # least-to-most: a bit more help next time
+    elif k == "goodbye" and s.turns_in_phase >= max_turns(s):
+        _end(s, "finished")
+        out.append(_say(s, COACH, CLOSING_LINE.format(**_names(s)), event="end"))
+    return out
 
-    done = bool(r.get("phase_done")) and s.turns_in_phase >= min_turns(s)
-    at_cap = s.turns_in_phase >= max_turns(s)
 
+def _drop_dangling_question_out(s: Session, out: list):
+    if out and out[-1]["text"].rstrip().endswith("?") and len(out) > 1:
+        out.pop()
+        s.transcript.pop()
+
+
+def _will_advance(s: Session, k: str, r: dict) -> bool:
+    done = bool(r.get("step_done")) and s.turns_in_phase >= min_turns(s)
+    cap = s.turns_in_phase >= max_turns(s)
     if k == "meet":
-        if (done and s.topic) or at_cap:
-            _go(s, "chat")
-            if not (done and s.topic):
-                out += _opener(s, "chat_again")
+        return (done and bool(s.topic)) or cap
+    if k == "chat":
+        return (done or cap) and not s.pip_mistake_pending
+    if k in ("plan", "stage"):
+        # least-to-most: the step ends when the kid did it (at any help level), or after "together" was tried
+        return done or (s.help_level >= 3 and s.turns_in_phase >= 4) or cap
+    if k == "question":
+        return True
+    if k == "checkin":
+        return r.get("keep_going") in (True, False) or cap
+    return False
+
+
+def _advance(s: Session, k: str, r: dict, force: bool = False) -> list:
+    out = []
+    if k == "meet":
+        _go(s, "chat")
+        if not s.topic or force:
+            out += _opener(s, "chat_again")
     elif k == "chat":
-        if done or at_cap:
-            _go(s, "plan")
-            out += _opener(s, "plan")
+        _go(s, "plan")
+        out += _opener(s, "plan")
     elif k == "plan":
-        if done or at_cap:
-            _go(s, "stage")
-            out += _opener(s, "stage")
+        s.support_log.append(("getting ready for the talk", min(3, max(int(r.get("support_used") or 0), s.help_level))))
+        _go(s, "stage")
+        out += _opener(s, "stage")
     elif k == "stage":
-        gave = bool(r.get("gave_talk"))
-        if gave:
+        did = bool(r.get("step_done"))
+        s.support_log.append(("giving the talk", min(3, max(int(r.get("support_used") or 0), s.help_level))))
+        if did:
             s.talks += 1
-            out[0]["event"] = "clap"
-            _go(s, "question")
+        _go(s, "question" if did else "checkin")
+        if did:
             q = _ask(s, system_prompt(s), pip_question_prompt(s), 0.9)
-            out += _lines_from(s, q) or [_say(s, FRIEND, "That was cool! What's your favourite part?")]
-        elif at_cap:
-            _go(s, "checkin")
+            ql = _lines_from(s, q)
+            out += [_say(s, sp, t) for sp, t in ql] or [_say(s, FRIEND, "What was your favourite part?")]
+        else:
             out += _opener(s, "checkin")
     elif k == "question":
         _go(s, "checkin")
@@ -262,32 +363,34 @@ def handle_turn(s: Session, child_text: str) -> list:
         keep = r.get("keep_going")
         if keep is True:
             s.round += 1
-            topic, question = TOPICS[(s.round - 2) % len(TOPICS)]
+            topic, question = CHAT_TOPICS[(s.round - 2) % len(CHAT_TOPICS)]
             s.topic, s.pip_question = topic, question
+            s.talk_topic = TALK_TOPICS[(s.round - 1) % len(TALK_TOPICS)]
             _go(s, "chat")
             out += _opener(s, "new_topic")
-        elif keep is False or at_cap:
+        else:
             return _wrapup(s, out)
-    elif k == "goodbye":
-        if at_cap:
-            _end(s, "finished")
-            out.append(_say(s, COACH, CLOSING_LINE.format(**_names(s)), event="end"))
     return out
 
 
 def parent_summary(s: Session) -> dict:
     who = {"child": "Kid", COACH: "Miss Lily", FRIEND: "Pip"}
+    from .scenario import HELP_LEVELS
     return {
         "conversation": [f"{who.get(sp, sp)}: {t}" for sp, t in s.transcript],
         "topic": s.topic,
+        "talk_topic": s.talk_topic,
         "rounds": s.round,
         "talks": s.talks,
         "skills": s.skills,
+        "support": [{"step": step, "level": lvl, "label": HELP_LEVELS[lvl]} for step, lvl in s.support_log],
+        "analysis": s.analysis,
         "home_tip": s.home_tip,
         "child_said": [t for sp, t in s.transcript if sp == "child"],
         "mission": s.mission,
         "end_reason": s.end_reason,
         "models": s.models,
+        "errors": s.errors[-20:],
         "timing": _avg_timing(s),
     }
 

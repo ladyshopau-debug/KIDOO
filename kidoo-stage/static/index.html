@@ -9,7 +9,7 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=10">
+  <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 
@@ -18,6 +18,8 @@
   <div class="card">
     <h1>🍎 Kidoo Class</h1>
     <p class="grownup">For grown-ups: choose the child, then hand over the phone.</p>
+    <p><a href="approach.html" class="approach-link">📖 How Kidoo teaches (and our sources)</a></p>
+    <div id="server-warn" class="warn hidden"></div>
     <label>Password <input id="pw" type="password" autocomplete="off"></label>
 
     <p class="label">Who's practising?</p>
@@ -39,11 +41,19 @@
       </div>
       <p class="label">How will they talk?</p>
       <div class="choices" id="pf-modes">
-        <button class="choice" data-val="tap">👆 Tap 🎤</button>
         <button class="choice" data-val="handsfree">🙌 Hands-free</button>
+        <button class="choice" data-val="tap">👆 Tap 🎤</button>
       </div>
-      <p class="small">Tap: the child taps to talk and taps when finished — best for 5-year-olds and noisy rooms.
-        Hands-free: the app listens by itself and the child can talk over Miss Lily — best in a quiet room.</p>
+      <p class="small">Hands-free (recommended): the app listens by itself; if the child starts talking, Miss Lily stops and listens.
+        Tap: only for noisy rooms — the child taps 🎤 to talk.</p>
+      <label>Parent's email <span class="small">(optional · stays on this phone only · used to send the report from your own email app)</span>
+        <input id="pf-email" type="email" autocomplete="off" placeholder="you@example.com"></label>
+      <label class="check"><input id="pf-keep" type="checkbox"> Keep reports on this phone
+        <span class="small">(off = nothing is saved; reports are shown once)</span></label>
+      <div id="pf-saved-wrap" class="hidden">
+        <button id="pf-saved" class="tiny-btn">📁 Saved reports (<span id="pf-saved-n">0</span>)</button>
+        <button id="pf-saved-del" class="tiny-btn danger">Delete saved reports</button>
+      </div>
       <p class="label">Picture</p>
       <div class="avatars" id="pf-avatars"></div>
       <div class="form-buttons">
@@ -166,6 +176,16 @@
     <p id="sticker-count" class="grownup"></p>
     <div id="sticker-book" class="sticker-book"></div>
 
+    <div class="once-note">🔒 This report is shown <b>once</b>. For your child's privacy it is <b>not saved anywhere</b>
+      <span id="kept-note" class="hidden">(except on this phone, because "Keep reports" is on)</span>.
+      Send it to yourself now if you want to keep it.</div>
+    <div class="send-row">
+      <button id="send-email" class="big-btn">📧 Email report</button>
+      <button id="send-share" class="tiny-btn">📤 Share…</button>
+      <button id="copy-conv" class="tiny-btn">📋 Copy</button>
+    </div>
+    <p id="copy-msg" class="small"></p>
+
     <div class="grownup-box">
       <h3>For grown-ups</h3>
       <table class="skills">
@@ -175,21 +195,43 @@
         <tr><td>👂 Listened & reacted to Pip</td><td id="sk-react">0</td></tr>
         <tr><td>🎤 Talks to the class</td><td id="sk-talks">0</td></tr>
       </table>
-      <p><b>Topic:</b> <span id="sum-topic"></span></p>
+      <p><b>How much help was needed</b></p>
+      <ul id="sum-support" class="support"></ul>
+      <div id="analysis">
+        <p><b>✨ Strengths:</b> <span id="an-strengths"></span></p>
+        <p><b>🤝 Where help was needed:</b> <span id="an-help"></span></p>
+        <p><b>📈 Compared with earlier sessions:</b> <span id="an-trend"></span></p>
+        <p><b>🎯 Goal for next time:</b> <span id="an-goal"></span></p>
+      </div>
       <p><b>Real-life mission:</b> <span id="sum-mission"></span></p>
       <p><b>Tip for home:</b> <span id="sum-tip"></span></p>
       <div id="progress-wrap">
-        <p><b>Progress (last sessions):</b></p>
+        <p><b>Progress (numbers only, last sessions):</b></p>
         <table id="progress" class="progress"></table>
       </div>
-      <p><b>The whole conversation:</b></p>
-      <div id="sum-conv" class="conv"></div>
-      <p id="sum-timing" class="small"></p>
-      <p id="sum-models" class="small"></p>
-      <button id="copy-conv" class="tiny-btn">📋 Copy conversation</button> <span id="copy-msg" class="small"></span>
-      <p class="small">The conversation is only on this screen and is not saved. Only the numbers and stickers are kept on this phone.</p>
+      <details>
+        <summary><b>The whole conversation</b></summary>
+        <div id="sum-conv" class="conv"></div>
+      </details>
+      <details id="diag-wrap">
+        <summary>Diagnostics</summary>
+        <p id="sum-timing" class="small"></p>
+        <p id="sum-models" class="small"></p>
+        <ul id="sum-errors" class="small"></ul>
+      </details>
     </div>
     <button id="again" class="big-btn">↻ Back to start</button>
+  </div>
+</section>
+
+<!-- 3b. Saved reports (only if the parent turned "Keep reports on this phone" on) -->
+<section id="saved" class="screen hidden">
+  <div class="card">
+    <h2>📁 Saved reports</h2>
+    <p class="small">These are kept only on this phone.</p>
+    <div id="saved-list" class="saved-list"></div>
+    <pre id="saved-view" class="saved-view hidden"></pre>
+    <button id="saved-back" class="big-btn">Back</button>
   </div>
 </section>
 
@@ -204,6 +246,6 @@
   </div>
 </section>
 
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

@@ -14,6 +14,7 @@ from . import config, engine, tts
 from . import llm
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("kidoo")
 app = FastAPI(title="Kidoo Stage", docs_url=None, redoc_url=None)
 SESSIONS: dict = {}          # in memory only — gone when the session ends or the Space restarts
 MAX_AUDIO_BYTES = 2_000_000  # ~1 minute of compressed speech
@@ -57,7 +58,7 @@ async def with_audio(lines: list, age: int = 7, gender: str = "girl") -> list:
     return list(await asyncio.gather(*(one(l) for l in lines)))
 
 
-FILLERS = [("Ooh!", "pip"), ("Mm-hm!", "teacher"), ("Okay!", "teacher"), ("Cool!", "pip")]
+FILLERS = [("Ooh!", "pip"), ("Okay!", "teacher"), ("Oh, nice!", "teacher"), ("Hmm!", "pip")]
 
 
 async def cues_for(s, name: str | None = None) -> dict:
@@ -101,6 +102,7 @@ class StartReq(BaseModel):
     age: int
     minutes: int = 15
     gender: str = "girl"
+    history: list = []          # numbers from earlier sessions, kept only on the phone
 
 
 @app.post("/api/check")
@@ -113,7 +115,7 @@ def check(x_app_password: str | None = Header(None)):
 async def start(req: StartReq, x_app_password: str | None = Header(None)):
     check_password(x_app_password)
     cleanup()
-    s, lines = engine.new_session(req.age, req.minutes, req.gender)
+    s, lines = engine.new_session(req.age, req.minutes, req.gender, req.history)
     SESSIONS[s.id] = s
     lines, cues = await asyncio.gather(with_audio(lines, s.age, s.gender), cues_for(s))
     out = payload(s, lines)
@@ -146,9 +148,36 @@ class TextTurn(BaseModel):
     text: str
 
 
+@app.on_event("startup")
+async def startup_check():
+    if config.GROQ_API_KEY:
+        await run_in_threadpool(llm.check_models)
+
+
 @app.get("/api/config")
 def get_config():
-    return {"text_test_mode": config.TEXT_TEST_MODE}
+    warnings = []
+    if not config.GROQ_API_KEY:
+        warnings.append("GROQ_API_KEY is not set on the server.")
+    if llm.MODEL_STATUS.get("missing"):
+        warnings.append("AI model not available: " + ", ".join(llm.MODEL_STATUS["missing"]) + ". Change it in Render → Environment.")
+    return {"text_test_mode": config.TEXT_TEST_MODE, "warnings": warnings}
+
+
+class ClientLog(BaseModel):
+    message: str
+    session_id: str | None = None
+
+
+@app.post("/api/client_log")
+def client_log(req: ClientLog, x_app_password: str | None = Header(None)):
+    """Errors from the phone (no child words), so they show up in Render's logs."""
+    check_password(x_app_password)
+    log.warning("client error: %s", req.message[:300])
+    s = SESSIONS.get(req.session_id or "")
+    if s:
+        s.errors.append("phone: " + req.message[:200])
+    return {"ok": True}
 
 
 @app.post("/api/turn_text")
