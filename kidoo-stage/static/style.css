@@ -119,3 +119,11 @@ ul.support { margin: 4px 0 10px; padding-left: 20px; }
 details { margin: 8px 0; }
 .saved-list button { display: block; width: 100%; margin: 6px 0; text-align: left; }
 .saved-view { white-space: pre-wrap; text-align: left; background: #fff; border-radius: 12px; padding: 10px; max-height: 55vh; overflow-y: auto; font-family: inherit; font-size: .85rem; user-select: text; -webkit-user-select: text; }
+
+/* Kid's turn: the characters lean in and listen */
+#practice.kid-turn .person { transform: translateY(-2px); filter: drop-shadow(0 0 10px rgba(80, 170, 255, .55)); transition: .25s; }
+#practice.kid-turn .listen { box-shadow: 0 0 0 8px rgba(80, 170, 255, .25); }
+.choices { display: flex; gap: 12px; justify-content: center; margin: 10px 0; }
+.big-choice { font-size: 1.25rem; padding: 14px 18px; border-radius: 18px; border: 0; color: #fff; font-weight: 700; }
+.big-choice.go { background: #2e9d57; }
+.big-choice.stop { background: #d9534f; }

@@ -9,7 +9,7 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 
@@ -160,6 +160,10 @@
   <div class="talk-area">
     <button id="listen" class="listen" aria-label="Talk">🎤</button>
     <p id="status" class="status">…</p>
+    <div id="choices" class="choices hidden">
+      <button id="choice-go" class="big-choice go">👍 Keep going</button>
+      <button id="choice-stop" class="big-choice stop">🛑 That's enough</button>
+    </div>
     <p id="heard" class="heard"></p>
     <form id="type-form" class="type-form hidden">
       <input id="type-text" type="text" placeholder="Type what the child would say…" autocomplete="off">
@@ -246,6 +250,6 @@
   </div>
 </section>
 
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

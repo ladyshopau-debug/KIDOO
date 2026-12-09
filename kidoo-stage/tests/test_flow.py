@@ -218,16 +218,78 @@ def test_picture_from_kid_words(fake):
     assert out[0]["picture"]["emoji"] == "🛝"
 
 
-def test_time_warning_then_warm_wrapup(fake):
+def test_last_minutes_final_short_talk_then_wrapup(fake):
     fake.done = False
-    s, _ = engine.new_session(7, minutes=10)
-    s.phase_key = "chat"
-    s.started = time.time() - (10 * 60 - 60)
+    s, _ = engine.new_session(7, minutes=20)
+    s.phase_key, s.kid_name = "chat", "Ryan"
+    s.started = time.time() - (20 * 60 - 150)            # 2.5 minutes left
     out = engine.handle_turn(s, "I like footy")
-    assert any("couple of minutes" in l["text"] for l in out)
-    s.started = time.time() - (10 * 60 + 10)
-    out = engine.handle_turn(s, "and soccer")
-    assert s.phase_key == "goodbye" and not s.ended
+    assert out[0]["speaker"] == FRIEND                     # the kid's words are answered first
+    assert s.phase_key == "plan" and s.final_talk and "one quick talk" in out[-1]["text"]
+    fake.done = True
+    engine.handle_turn(s, "Hi everyone, today I'm talking about my toy")   # plan → stage
+    s.started = time.time() - (20 * 60 + 30)              # time is up, but the talk may finish
+    out = engine.handle_turn(s, "Hi everyone, my toy is a car")             # stage → question
+    assert s.phase_key == "question" and out[0]["event"] == "clap"
+    out = engine.handle_turn(s, "it's red")                                   # → wrap-up (no "keep going?")
+    assert s.phase_key == "goodbye"
+
+
+def test_checkin_keep_going_with_little_time_left_does_final_talk(fake):
+    s, _ = engine.new_session(7, minutes=20)
+    s.phase_key = "checkin"
+    s.started = time.time() - (20 * 60 - 240)
+    engine.handle_turn(s, "yes")
+    assert s.phase_key == "plan" and s.final_talk
+
+
+def test_checkin_plain_yes_no_needs_no_ai(fake):
+    s, _ = engine.new_session(7)
+    s.phase_key = "checkin"
+    n = len(fake.calls)
+    engine.handle_turn(s, "Yeah!")
+    assert s.phase_key == "chat" and s.round == 2 and len(fake.calls) == n
+    s2, _ = engine.new_session(7)
+    s2.phase_key = "checkin"
+    engine.handle_turn(s2, "no")
+    assert s2.phase_key == "goodbye"
+
+
+def test_greeting_matches_time_of_day(fake):
+    _, first = engine.new_session(7, hour=15)
+    assert first[0]["text"].startswith("Good afternoon")
+    s, first = engine.new_session(7, hour=9)
+    assert first[0]["text"].startswith("Good morning")
+    s, first = engine.new_session(7, hour=19)
+    assert first[0]["text"].startswith("Hello") and "evening" in system_prompt(s)
+
+
+def test_turn_stops_after_invitation(fake):
+    fake.done = False
+    fake.lines = [{"who": "teacher", "say": "Ryan, can you ask Pip what his favourite thing was?"},
+                  {"who": "pip", "say": "I loved the big slide the most!"}]
+    s, _ = engine.new_session(7)
+    s.phase_key = "chat"
+    out = engine.handle_turn(s, "I went to the park")
+    assert len(out) == 1 and out[0]["speaker"] == COACH   # Pip doesn't answer a question nobody asked yet
+
+
+def test_repeated_question_is_dropped(fake):
+    fake.done = False
+    fake.lines = [{"who": "pip", "say": "I found a smooth stone, Ryan. What was your favourite part?"}]
+    s, _ = engine.new_session(7)
+    s.phase_key = "chat"
+    s.transcript.append((FRIEND, "I built a sandcastle. What was your favourite part?"))
+    out = engine.handle_turn(s, "School and weekend")
+    assert out[0]["text"] == "I found a smooth stone, Ryan."
+
+
+def test_pip_mistake_prompt_forbids_giving_the_answer(fake):
+    fake.done = False
+    s, _ = engine.new_session(7)
+    s.phase_key, s.kid_name, s.turns_in_phase = "chat", "Ryan", 1
+    engine.handle_turn(s, "I like soccer")
+    assert "must NOT say the correct sentence" in fake.calls[-1]
 
 
 def test_noise_asks_again(fake):
@@ -253,14 +315,23 @@ def test_api_flow(fake, monkeypatch):
     c = TestClient(main.app)
     h = {"X-App-Password": "test-pw"}
     assert c.post("/api/start", json={"age": 7}).status_code == 401
-    r = c.post("/api/start", json={"age": 5, "minutes": 10, "gender": "boy",
+    r = c.post("/api/start", json={"age": 5, "minutes": 10, "gender": "boy", "hour": 15,
                                    "history": [{"d": "2026-12-01", "q": 1, "f": 2, "t": 1}]}, headers=h).json()
+    assert r["lines"][0]["text"].startswith("Good afternoon")
     sid = r["session_id"]
     assert r["cues"]["your_turn"] == "A" and "Mm-hm!" not in calls
     assert main.SESSIONS[sid].history[0]["q"] == 1
     r = c.post("/api/turn", data={"session_id": sid}, files={"audio": ("speech.webm", b"x" * 100, "audio/webm")}, headers=h).json()
     assert r["heard"] == "I'm Ryan" and set(r["timing"]) == {"stt_ms", "ai_ms", "voice_ms"}
     assert c.post("/api/client_log", json={"message": "mic failed", "session_id": sid}, headers=h).json()["ok"]
+    two = c.post("/api/turn_text", json={"session_id": sid, "text": "I like the park"}, headers=h).json()
+    assert two["lines"][0]["audio"] == "A"                 # first line comes with its voice…
+    if len(two["lines"]) > 1:                               # …the rest are fetched while it plays
+        vid = two["lines"][1]["voice_id"]
+        assert c.post("/api/voice", json={"session_id": sid, "voice_id": vid}, headers=h).json()["audio"] == "A"
+    main.SESSIONS[sid].phase_key = "checkin"
+    r = c.post("/api/choice", json={"session_id": sid, "choice": "continue"}, headers=h).json()
+    assert main.SESSIONS[sid].phase_key == "chat"
     summary = c.post("/api/end", data={"session_id": sid}, headers=h).json()["summary"]
     assert summary["conversation"][0].startswith("Miss Lily:") and "phone: mic failed" in summary["errors"]
     cfg = c.get("/api/config").json()

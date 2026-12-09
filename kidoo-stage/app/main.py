@@ -3,6 +3,7 @@ import asyncio
 import hmac
 import logging
 import time
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
@@ -31,6 +32,8 @@ def cleanup():
     cutoff = time.time() - 60 * 60
     for sid in [k for k, s in SESSIONS.items() if s.started < cutoff]:
         SESSIONS.pop(sid, None)
+    for sid in [k for k, (t, _) in FINISHED.items() if t < time.time() - 120]:
+        FINISHED.pop(sid, None)
 
 
 # Voice cache: fixed lines (welcome, "Your turn!", little sounds) are made once and reused instantly.
@@ -72,27 +75,79 @@ async def cues_for(s, name: str | None = None) -> dict:
 
 
 async def respond(s, heard: str, stt_ms: int = 0) -> dict:
-    """Run one turn and measure each step (shown to the parent at the end)."""
+    """Run one turn and measure each step (shown to the parent at the end).
+
+    Speed: only the FIRST line's voice is made before replying. The phone plays it right away and fetches the
+    other lines' voices (/api/voice) while it plays.
+    """
+    if not heard:
+        s.stt_empty += 1
     t0 = time.perf_counter()
     lines = await run_in_threadpool(engine.handle_turn, s, heard)
     t1 = time.perf_counter()
-    lines = await with_audio(lines, s.age, s.gender)
+    first, rest = lines[:1], lines[1:]
+    jobs = [with_audio(first, s.age, s.gender)]
+    want_name_cue = bool(s.kid_name and not s.name_cue_sent and not s.ended)
+    if want_name_cue:
+        s.name_cue_sent = True
+        jobs.append(cues_for(s, s.kid_name))
+    results = await asyncio.gather(*jobs)
     t2 = time.perf_counter()
+    for l in rest:
+        vid = uuid.uuid4().hex[:12]
+        s.pending_voice[vid] = (l["text"], l["speaker"])
+        l["audio"] = None
+        l["voice_id"] = vid
     timing = {"stt_ms": stt_ms, "ai_ms": int((t1 - t0) * 1000), "voice_ms": int((t2 - t1) * 1000)}
     s.timings.append(timing)
-    out = payload(s, lines, heard)
+    out = payload(s, results[0] + rest, heard)
     out["timing"] = timing
-    if s.kid_name and not s.name_cue_sent and not s.ended:
-        s.name_cue_sent = True
-        out["cues"] = await cues_for(s, s.kid_name)
+    if want_name_cue:
+        out["cues"] = results[1]
     if s.ended:
         SESSIONS.pop(s.id, None)
+        FINISHED[s.id] = (time.time(), s)      # keep briefly so the last voices can still be fetched
     return out
+
+
+FINISHED: dict = {}
+
+
+class VoiceReq(BaseModel):
+    session_id: str
+    voice_id: str
+
+
+@app.post("/api/voice")
+async def get_voice(req: VoiceReq, x_app_password: str | None = Header(None)):
+    """The voice for a line that was sent without audio (made while the first line is playing)."""
+    check_password(x_app_password)
+    s = SESSIONS.get(req.session_id) or (FINISHED.get(req.session_id) or (0, None))[1]
+    if not s or req.voice_id not in s.pending_voice:
+        raise HTTPException(404, "Unknown line")
+    text, speaker = s.pending_voice.pop(req.voice_id)
+    return {"audio": await voice(text, speaker, s.age, s.gender)}
+
+
+class ChoiceReq(BaseModel):
+    session_id: str
+    choice: str
+
+
+@app.post("/api/choice")
+async def choice(req: ChoiceReq, x_app_password: str | None = Header(None)):
+    """The 👍 / 🛑 buttons when Miss Lily asks 'keep going or enough for today?'."""
+    check_password(x_app_password)
+    s = SESSIONS.get(req.session_id)
+    if not s:
+        raise HTTPException(404, "Session expired. Please start again.")
+    return await respond(s, "keep going" if req.choice == "continue" else "enough for today")
 
 
 def payload(s, lines, heard=None):
     out = {"session_id": s.id, "lines": lines, "heard": heard, "ended": s.ended,
-           "phase": s.phase_key, "gender": s.gender, "seconds_left": max(0, int(s.minutes * 60 - (time.time() - s.started)))}
+           "phase": s.phase_key, "gender": s.gender, "choices": s.phase_key == "checkin" and not s.ended,
+           "seconds_left": max(0, int(s.minutes * 60 - (time.time() - s.started)))}
     if s.ended:
         out["summary"] = engine.parent_summary(s)
     return out
@@ -100,9 +155,10 @@ def payload(s, lines, heard=None):
 
 class StartReq(BaseModel):
     age: int
-    minutes: int = 15
+    minutes: int = 20
     gender: str = "girl"
     history: list = []          # numbers from earlier sessions, kept only on the phone
+    hour: int | None = None     # the phone's local hour → the right greeting
 
 
 @app.post("/api/check")
@@ -115,7 +171,7 @@ def check(x_app_password: str | None = Header(None)):
 async def start(req: StartReq, x_app_password: str | None = Header(None)):
     check_password(x_app_password)
     cleanup()
-    s, lines = engine.new_session(req.age, req.minutes, req.gender, req.history)
+    s, lines = engine.new_session(req.age, req.minutes, req.gender, req.history, req.hour)
     SESSIONS[s.id] = s
     lines, cues = await asyncio.gather(with_audio(lines, s.age, s.gender), cues_for(s))
     out = payload(s, lines)

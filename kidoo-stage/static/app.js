@@ -10,7 +10,7 @@
   };
 
   let password = store.get("kidoo_pw") || "";
-  let minutes = Number(store.get("kidoo_min")) || 15;
+  let minutes = Number(store.get("kidoo_min")) || 20;
   let sessionId = null, typing = false, busy = false, ended = false;
   let timerHandle = null, secondsLeft = 0;
 
@@ -143,14 +143,17 @@
       try { await ensureMic(); } catch (e) { if (!typing) throw e; }
       const prof = current();
       talkMode = prof.talkMode === "tap" ? "tap" : "handsfree";
+      ambient = null;
+      const amb = stream ? measureAmbient() : Promise.resolve();   // room noise, while the server gets ready
       const data = await api("/api/start", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ age: prof.age, minutes, gender: prof.gender, history: (prof.history || []).slice(-6) }),
+        body: JSON.stringify({ age: prof.age, minutes, gender: prof.gender, hour: new Date().getHours(), history: (prof.history || []).slice(-6) }),
       });
       store.set("kidoo_pw", password); store.set("kidoo_min", String(minutes));
       $("pip").classList.toggle("boy", prof.gender === "boy");
       sessionId = data.session_id; ended = false; autoListen = talkMode === "handsfree";
-      kidTurns = 0; waits = []; cues = { your_turn: null, fillers: [] }; takeCues(data.cues);
+      await amb;
+      kidTurns = 0; waits = []; discarded = 0; cues = { your_turn: null, fillers: [] }; takeCues(data.cues);
       $("type-form").classList.toggle("hidden", !typing);
       $("listen").classList.toggle("hidden", !stream);
       $("pause").classList.toggle("hidden", talkMode !== "handsfree");
@@ -212,6 +215,30 @@
     } catch (e) { logError("microphone: " + (e && e.name)); throw new Error("Please allow the microphone, then press Start again."); }
   }
 
+  // Room noise: measured once when the session starts (quiet part of 0.6 s), then slowly adjusted while nobody talks.
+  // (Before, each listening window measured its first 0.3 s — a child who started talking at once was taken as "noise".)
+  let ambient = null, discarded = 0;
+  function measureAmbient() {
+    return new Promise((resolve) => {
+      try {
+        const ctx = getAudioCtx(), src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser();
+        an.fftSize = 1024; src.connect(an);
+        const buf = new Float32Array(an.fftSize), vals = [];
+        const t = setInterval(() => {
+          an.getFloatTimeDomainData(buf);
+          let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+          vals.push(Math.sqrt(sum / buf.length));
+          if (vals.length >= 12) {
+            clearInterval(t); try { src.disconnect(); } catch {}
+            vals.sort((a, b) => a - b);
+            ambient = Math.min(0.03, Math.max(0.004, vals[Math.floor(vals.length * 0.3)]));
+            resolve();
+          }
+        }, 50);
+      } catch { ambient = 0.01; resolve(); }
+    });
+  }
+
   // Ready-made sounds from the server: "Your turn!" and little "Ooh!" / "Mm-hm!" fillers.
   let cues = { your_turn: null, fillers: [] };
   function takeCues(c) {
@@ -242,7 +269,7 @@
   let talkMode = "tap", autoListen = false, kidTurns = 0, waits = [];
   const isLittle = () => ((current() || {}).age || 7) <= 5;
   const SILENCE_MS = () => (talkMode === "tap" ? 3500 : (isLittle() ? 2300 : 1800));
-  const NUDGE_MS = 6000, GIVE_UP_MS = 14000, MAX_MS = 30000, MIN_SPEECH_MS = 600;
+  const NUDGE_MS = 6000, GIVE_UP_MS = 14000, MAX_MS = 30000, MIN_SPEECH_MS = 250;   // short "yes" / "bye" count
   let win = null;        // the current listening window
   let listening = false;
 
@@ -272,20 +299,25 @@
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     rec.start(250);
     const w = { rec, chunks, src, duringPlayback, t0: performance.now(), speaking: false,
-                speechStart: 0, lastLoud: 0, loudFrames: 0, speechFrames: 0, floor: 0.01, calibrated: false, nudged: false };
+                speechStart: 0, lastLoud: 0, loudFrames: 0, speechFrames: 0, nudged: false };
     win = w;
-    if (!duringPlayback) setStatus("on", talkMode === "tap" ? "I'm listening… tap 🎤 when you're done" : "I'm listening…");
+    if (ambient === null) ambient = 0.01;
+    if (!duringPlayback) { setStatus("on", talkMode === "tap" ? "I'm listening… tap 🎤 when you're done" : "I'm listening…");
+                           $("practice").classList.add("kid-turn"); }
 
     w.timer = setInterval(() => {
       analyser.getFloatTimeDomainData(buf);
       let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
       const rms = Math.sqrt(sum / buf.length), now = performance.now();
-      if (!w.calibrated) { w.floor = Math.max(w.floor, rms); if (now - w.t0 > 300) w.calibrated = true; return; }
-      // Stricter while the phone is talking, so its own voice doesn't count as the child.
-      const thr = w.duringPlayback ? Math.max(0.06, w.floor * 3.5) : Math.max(0.03, w.floor * 2.5);
+      // A bit stricter while the phone is talking, so its own voice doesn't count as the child.
+      const thr = w.duringPlayback ? Math.max(0.045, ambient * 3) : Math.max(0.022, ambient * 2.5);
       const loud = rms > thr;
-      if (loud) { w.loudFrames++; w.lastLoud = now; if (w.speaking) w.speechFrames++; } else w.loudFrames = 0;
-      if (!w.speaking && w.loudFrames >= (w.duringPlayback ? 6 : 4)) {
+      if (loud) { w.loudFrames++; w.lastLoud = now; if (w.speaking) w.speechFrames++; }
+      else {
+        w.loudFrames = 0;
+        if (!w.speaking && !w.duringPlayback) ambient = Math.min(0.03, ambient * 0.98 + rms * 0.02);   // slow follow
+      }
+      if (!w.speaking && w.loudFrames >= (w.duringPlayback ? 4 : 3)) {
         w.speaking = true; w.speechStart = now; w.speechFrames = w.loudFrames;
         if (w.duringPlayback) { w.duringPlayback = false; stopPlayback(); }   // child talked over them
         setStatus("hearing", "I'm listening…");
@@ -310,12 +342,13 @@
   function closeWindow(send) {
     const w = win; if (!w) return;
     clearInterval(w.timer); try { w.src.disconnect(); } catch {}
-    win = null; listening = false;
+    win = null; listening = false; $("practice").classList.remove("kid-turn");
     const spokenMs = w.speaking ? (w.speechFrames * 50) : 0;
     w.rec.onstop = () => {
       if (send && spokenMs >= MIN_SPEECH_MS) {
         sendAudio(new Blob(w.chunks, { type: w.rec.mimeType || "audio/webm" }), w.rec.mimeType);
       } else if (!ended && !playing) {
+        if (send && w.speaking) discarded++;
         if (send && autoListen) openWindow(false);                 // too short / just a noise: keep listening
         else setStatus("idle", "Tap 🎤 when you want to talk.");
       }
@@ -325,7 +358,7 @@
   function cancelListening() {
     const w = win; if (!w) return;
     clearInterval(w.timer); try { w.src.disconnect(); } catch {}
-    win = null; listening = false;
+    win = null; listening = false; $("practice").classList.remove("kid-turn");
     w.rec.onstop = null; try { w.rec.stop(); } catch {}
   }
 
@@ -396,9 +429,18 @@
     playing = true; interrupted = false;
     setStatus("busy", talkMode === "tap" ? "Listen… (tap 🎤 to talk now)" : "Listen…");
     $("listen").disabled = false;
+    showChoices(false);
+    const sid = data.session_id;
+    const later = data.lines.map((l) => l.voice_id && !l.audio
+      ? api("/api/voice", { method: "POST", headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ session_id: sid, voice_id: l.voice_id }) })
+          .then((v) => v.audio).catch((e) => { logError("voice: " + e.message); return null; })
+      : Promise.resolve(l.audio));
     if (talkMode === "handsfree" && autoListen && !typing && !data.ended) openWindow(true);   // child may talk over
-    for (const l of data.lines) {
+    for (let i = 0; i < data.lines.length; i++) {
+      const l = data.lines[i];
       if (interrupted) break;
+      if (!l.audio && l.voice_id) l.audio = await later[i];
       if (l.picture) showPicture(l.picture);
       if (l.event === "clap") await clap();
       if (l.event === "sticker") pendingSticker = STICKERS[Math.floor(Math.random() * STICKERS.length)];
@@ -417,6 +459,7 @@
       } else showDone(sum);
       return;
     }
+    if (data.choices) showChoices(true);        // "keep going?" → 👍 / 🛑 buttons (talking works too)
     if (interrupted) return;                    // the child already took over; a window is open
     if (win && win.duringPlayback) cancelListening();   // nothing said over them: start fresh (no echo in the clip)
     if (typing) { setStatus("idle", "Type, or tap 🎤 to talk"); return; }
@@ -428,6 +471,23 @@
       setTimeout(() => { if (!ended && !busy && !listening && kidTurns === turnAt && kidTurns >= 3) sayYourTurn(); }, 8000);
     }
   }
+
+  function showChoices(on) { $("choices").classList.toggle("hidden", !on); }
+  async function sendChoice(c) {
+    if (!sessionId || busy) return;
+    showChoices(false); cancelListening(); kidTurns++;
+    const sentAt = performance.now();
+    setBusy(true);
+    try {
+      const data = await api("/api/choice", { method: "POST", headers: { "Content-Type": "application/json" },
+                                              body: JSON.stringify({ session_id: sessionId, choice: c }) });
+      waits.push({ total: Math.round(performance.now() - sentAt), ...(data.timing || {}) });
+      $("heard").textContent = c === "continue" ? "👍" : "🛑";
+      await handleResponse(data);
+    } catch (e) { logError("choice failed: " + e.message); setBusy(false); setStatus("idle", "Tap 🎤 to try again."); }
+  }
+  $("choice-go").onclick = () => sendChoice("continue");
+  $("choice-stop").onclick = () => sendChoice("stop");
 
   function showLine(l) {
     const pip = l.speaker === "pip";
@@ -532,7 +592,8 @@
         (t.turns ? ` (hearing ${(t.stt_ms / 1000).toFixed(1)}s · thinking ${(t.ai_ms / 1000).toFixed(1)}s · voice ${(t.voice_ms / 1000).toFixed(1)}s · internet ≈${Math.max(0, avgWait - (t.stt_ms + t.ai_ms + t.voice_ms) / 1000).toFixed(1)}s; slowest ${(t.slowest_ms / 1000).toFixed(1)}s)` : "")
       : "";
     const m = sum.models || {};
-    $("sum-models").textContent = Object.keys(m).length ? "AI: " + Object.entries(m).map(([k, v]) => `${k} ×${v}`).join(", ") : "";
+    $("sum-models").textContent = (Object.keys(m).length ? "AI: " + Object.entries(m).map(([k, v]) => `${k} ×${v}`).join(", ") : "") +
+      ` · Too-short sounds ignored by the phone: ${discarded} · Nothing heard by the server: ${sum.stt_empty || 0}`;
     const errs = [...(sum.errors || []), ...clientErrors.slice(-10)];
     $("sum-errors").innerHTML = "";
     (errs.length ? errs : ["No errors"]).forEach((e) => { const li = document.createElement("li"); li.textContent = e; $("sum-errors").appendChild(li); });

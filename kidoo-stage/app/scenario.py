@@ -40,11 +40,29 @@ PHASES = {
     "goodbye": Phase("goodbye", "say goodbye", {5: 1, 7: 1}, {5: 3, 7: 3}),
 }
 
-OPENING = [
-    (COACH, "Good morning! I'm Miss Lily, the teacher. This is Pip. Pip is new in our class today."),
-    (COACH, "Pip, why don't you say hi?"),
-    (FRIEND, "Hi! I'm Pip. What's your name?"),
-]
+def greeting(hour) -> tuple[str, str]:
+    """Greeting that matches the phone's local time (no 'Good morning' in the afternoon)."""
+    try:
+        h = int(hour)
+    except (TypeError, ValueError):
+        return "Hello", "today"
+    if 5 <= h < 12:
+        return "Good morning", "morning"
+    if 12 <= h < 17:
+        return "Good afternoon", "afternoon"
+    return "Hello", "evening"
+
+
+def opening(hour) -> list:
+    hello, _ = greeting(hour)
+    return [
+        (COACH, f"{hello}! I'm Miss Lily, the teacher. This is Pip. Pip is new in our class today."),
+        (COACH, "Pip, why don't you say hi?"),
+        (FRIEND, "Hi! I'm Pip. What's your name?"),
+    ]
+
+
+OPENING = opening(None)
 
 
 def band(age: int) -> int:
@@ -76,6 +94,8 @@ TALK_TOPICS = ["your favourite toy", "your favourite food", "a place you love to
 
 
 def talk_goal(s) -> str:
+    if getattr(s, "final_talk", False):
+        return "just 1 sentence: say hello and one thing about it"
     n = min(1 + s.round, 4)          # round 1: 2 sentences, round 2: 3, round 3+: 4
     return {2: "2 sentences: say hello, then one thing about it",
             3: "3 sentences: say hello, then two things about it",
@@ -84,6 +104,15 @@ def talk_goal(s) -> str:
 
 RETRY_LINE = "Sorry, I didn't quite hear that. Can you say it again?"
 FALLBACK = (COACH, "That's interesting! Can you tell us a bit more?")
+FALLBACKS = {
+    "meet": (FRIEND, "Cool! What do you like doing?"),
+    "chat": (FRIEND, "Me too! What else do you like?"),
+    "plan": (COACH, "You could start with: Hi everyone, today I'm going to tell you about..."),
+    "stage": (COACH, "Take your time. You can start with: Hi everyone!"),
+    "question": (COACH, "Great answer!"),
+    "checkin": (COACH, "Do you want to keep going, or stop for today?"),
+    "goodbye": (COACH, "Can you say bye to Pip?"),
+}
 REDIRECT_LINE = "Hmm, that's a good one to ask a grown-up at home. Let's keep going!"
 UNSAFE_LINE = "Let's use kind words in our class. Let's keep going!"
 DISTRESS_LINE = ("Thank you for telling me that. It sounds really important. "
@@ -105,8 +134,12 @@ Characters:
 
 How to talk (very important):
 - The FIRST line responds directly to what the kid just said. If the kid asked Pip something, PIP answers it.
-- At most 2 lines per turn, each max {line_words} words. One idea per line.
+- Usually ONE line per turn; two only when really needed. Each line max {line_words} words. One idea per line.
+- When someone asks the kid a question or invites the kid to do something, that is the LAST line — stop there and let
+  the kid answer. Never let Pip answer a question the kid hasn't asked yet.
+- Never repeat a question that was already asked in the last few turns.
 - Only end with a question when the kid should answer now. Never ask a question and then change the activity.
+- It is {day_part} for the kid right now. Never say "good morning" or "this morning" unless it is morning.
 - Observe, wait, listen: follow the kid's interests and build on their words. Don't rush.
 - Speech recognition makes mistakes. If words look strange, kindly check ("Did you say kinder?"). Never invent facts.
 - Voice only: never ask the kid to point, look, read or write. Plain concrete words, no flowery metaphors.
@@ -144,8 +177,12 @@ class Session:
     id: str
     age: int
     started: float
-    minutes: int = 15
+    minutes: int = 20
     gender: str = "girl"
+    day_part: str = "today"
+    final_talk: bool = False                          # last few minutes: one short talk, then wrap up
+    stt_empty: int = 0
+    pending_voice: dict = field(default_factory=dict)
     phase_key: str = "meet"
     turns_in_phase: int = 0
     total_turns: int = 0
@@ -197,7 +234,7 @@ def recent_dialogue(s: Session, n: int = 12) -> str:
 
 def system_prompt(s: Session) -> str:
     boy = s.gender == "boy"
-    return DIRECTOR.format(age=s.age, line_words=line_words(s.age), name_or_kid=s.kid_name or "Kid",
+    return DIRECTOR.format(age=s.age, line_words=line_words(s.age), name_or_kid=s.kid_name or "Kid", day_part=s.day_part,
                            pip_gender="boy" if boy else "girl", pip_he="he" if boy else "she",
                            pip_his="his" if boy else "her")
 
@@ -259,10 +296,12 @@ def turn_prompt(s: Session, correction_allowed: bool, extra: str = "") -> str:
 
 PIP_MISTAKE_NOW = ("SPECIAL THIS TURN (learning by teaching): Pip's line contains ONE simple, obvious grammar mistake about "
                    "the topic (like 'Me go to the park yesterday' or 'I has a big dog'). Then Miss Lily asks {name} kindly: "
-                   "'Did you hear Pip's little mistake? How should Pip say it?' Put Pip's wrong sentence in pip_mistake.")
+                   "'Did you hear Pip's little mistake? How should Pip say it?' Miss Lily must NOT say the correct sentence "
+                   "herself — {name} tries first. Put Pip's wrong sentence in pip_mistake.")
 PIP_MISTAKE_FOLLOW = ("SPECIAL THIS TURN: {name} was asked to help fix Pip's mistake: \"{mistake}\". "
-                      "If the kid's fix is right or close: Miss Lily says it's right and says the correct sentence, then Pip "
-                      "says the correct sentence and thanks {name} for helping (e.g. 'Thanks {name}, you helped me!'). "
+                      "If the kid's fix is right or close: Miss Lily says 'Yes! Let's all say it together:' plus the correct "
+                      "sentence, then Pip says the correct sentence and thanks {name} for helping ('Thanks {name}, you helped "
+                      "me!'). "
                       "step_done=true. If not: {help} Keep it light and fun — it's Pip's mistake, not the kid's. "
                       "support_used = the help level used.")
 
@@ -279,7 +318,7 @@ def wrapup_prompt(s: Session) -> str:
     support = "; ".join(f"{step}: {HELP_LEVELS[lvl]}" for step, lvl in s.support_log) or "none recorded"
     hist = "; ".join(f"{h.get('d', '?')}: questions {h.get('q', 0)}, full answers {h.get('f', 0)}, talks {h.get('t', 0)}"
                      for h in s.history[-5:]) or "no earlier sessions"
-    return (f"Whole session:\n{recent_dialogue(s, 120)}\n\nHelp levels used: {support}\nEarlier sessions (numbers only): {hist}\n"
+    return (f"Whole session:\n{recent_dialogue(s, 60)}\n\nHelp levels used: {support}\nEarlier sessions (numbers only): {hist}\n"
             f"Skill counts today: {s.skills}\n\n"
             f"1) Miss Lily wraps up for the {s.age}-year-old in 3 short sentences: one specific thing they did well with Pip, "
             "one specific thing from their talk (or something brave they tried), and a mission for this week: say hi to "
@@ -304,5 +343,7 @@ PHASE_OPENERS = {
     "sticker": [(COACH, "And you've earned a sticker for today! Have a look.")],
     "goodbye": [(FRIEND, "Bye{name_space}! That was fun today.")],
     "time_warning": [(COACH, "We've only got a couple of minutes left, so let's finish up soon.")],
+    "final_talk": [(COACH, "We've only got a few minutes left, so let's finish with one quick talk! "
+                           "{name_comma}tell the class one thing about {talk_topic}. How could you start?")],
     "stop_ack": [(COACH, "Okay{name_space}, let's finish for today.")],
 }

@@ -10,7 +10,7 @@ import uuid
 from . import safety
 from . import llm as llm_module
 from .pictures import PICTURES, find_picture
-from .scenario import (COACH, FRIEND, FALLBACK, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE, CLOSING_LINE,
+from .scenario import (COACH, FRIEND, FALLBACK, FALLBACKS, opening, greeting, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE, CLOSING_LINE,
                        SAFE_PAUSE_LINE, OPENING, PHASE_OPENERS, CORRECTION_GAP, WRAP_WARNING_SECONDS, CHAT_TOPICS,
                        TALK_TOPICS, SKILL_KEYS, HELP_TEXT, PIP_MISTAKE_NOW, PIP_MISTAKE_FOLLOW, Session, min_turns,
                        max_turns, line_words, system_prompt, turn_prompt, pip_question_prompt, wrapup_prompt)
@@ -23,6 +23,8 @@ STOP = re.compile(r"\b(stop|that'?s enough|enough for today|i'?m done|i'?m finis
                   r"i want to stop|go to bed|that'?s all for today)\b", re.I)
 QUESTION_START = re.compile(r"^(what|why|how|where|when|who|which|do|does|did|can|could|are|is|have|has|will|would|wanna|want)\b", re.I)
 GREETING = re.compile(r"\b(hi|hello|hey|g'?day|good morning|my name is|i'?m [a-z]+)\b", re.I)
+YES_RE = re.compile(r"^\W*(yes|yeah|yep|yup|ok|okay|keep going|more|again|continue|let'?s keep going|i want more)\b", re.I)
+NO_RE = re.compile(r"^\W*(no|nope|nah|enough|stop|finish|i'?m done|that'?s enough|no thanks)\b", re.I)
 INTERJECTION = re.compile(r"^(cool|wow|whoa|awesome|yay|nice|ooh)\b[,!.]*\s*([A-Z][a-z]+[,!.]\s*)?", re.I)
 
 
@@ -78,14 +80,15 @@ def _clean_name(raw):
     return w[:15].capitalize() if len(w) >= 2 else None
 
 
-def new_session(age: int, minutes: int = 15, gender: str = "girl", history=None) -> tuple[Session, list]:
+def new_session(age: int, minutes: int = 20, gender: str = "girl", history=None, hour=None) -> tuple[Session, list]:
     age = 5 if age <= 5 else 7
-    minutes = max(5, min(30, int(minutes or 15)))
+    minutes = max(5, min(30, int(minutes or 20)))
     gender = "boy" if str(gender).lower() == "boy" else "girl"
     s = Session(id=uuid.uuid4().hex, age=age, started=time.time(), minutes=minutes, gender=gender)
     s.history = [h for h in (history or []) if isinstance(h, dict)][-6:]
     s.talk_topic = TALK_TOPICS[0]
-    return s, [_say(s, sp, t) for sp, t in OPENING]
+    s.day_part = greeting(hour)[1]
+    return s, [_say(s, sp, t) for sp, t in opening(hour)]
 
 
 # ---------------------------------------------------------------- AI call
@@ -115,6 +118,26 @@ def _lines_from(s: Session, r: dict) -> list:
             out.append([speaker, safe])
         else:
             log.info("line replaced: phase=%s reason=%s", s.phase_key, reason)
+    return out
+
+
+def _norm(q: str) -> str:
+    return re.sub(r"[^a-z ]", "", q.lower()).replace(" your ", " ").strip()
+
+
+def _tidy_turn(s: Session, lines: list) -> list:
+    """Stop after the first question to the kid, and never repeat a question asked in the last few turns."""
+    recent_q = {_norm(p) for sp, t in s.transcript[-10:] if sp != "child"
+                for p in re.split(r"(?<=[.!?])\s+", t) if p.endswith("?")}
+    out = []
+    for sp, t in lines:
+        parts = re.split(r"(?<=[.!?])\s+", t.strip())
+        kept = [p for p in parts if not (p.endswith("?") and _norm(p) in recent_q)]
+        if not kept:
+            continue
+        out.append([sp, " ".join(kept)])
+        if kept[-1].endswith("?"):
+            break                      # the kid gets to answer now
     return out
 
 
@@ -214,6 +237,13 @@ def handle_turn(s: Session, child_text: str) -> list:
     if k != "goodbye" and (STOP.search(text) or (BYE.search(text) and k not in ("meet",))):
         return _wrapup(s, _opener(s, "stop_ack"))
 
+    # Check-in: a plain yes/no (or a tap on the 👍 / 🛑 buttons) needs no AI.
+    if k == "checkin":
+        if NO_RE.search(text):
+            return _wrapup(s, [])
+        if YES_RE.search(text):
+            return _advance(s, k, {"keep_going": True})
+
     # Build the instruction for this turn.
     extra = ""
     if k == "chat" and s.pip_mistake_pending:
@@ -229,15 +259,16 @@ def handle_turn(s: Session, child_text: str) -> list:
                      and s.total_turns - s.last_correction_turn >= CORRECTION_GAP)
 
     r = _ask(s, system_prompt(s), turn_prompt(s, correction_ok, extra))
-    lines = _lines_from(s, r)
+    lines = _tidy_turn(s, _lines_from(s, r))
     if addressed_pip and lines and lines[0][0] != FRIEND:
-        # Enforce: when the kid talks to Pip, Pip answers. Ask once more, then reorder if needed.
-        r2 = _ask(s, system_prompt(s), turn_prompt(s, correction_ok, extra + " IMPORTANT: Pip must answer first."))
-        lines2 = _lines_from(s, r2)
-        if lines2 and lines2[0][0] == FRIEND:
-            r, lines = r2, lines2
-        elif any(sp == FRIEND for sp, _ in lines):
+        # Enforce: when the kid talks to Pip, Pip answers. Reorder if Pip did answer; ask again only if Pip didn't.
+        if any(sp == FRIEND for sp, _ in lines):
             lines.sort(key=lambda l: l[0] != FRIEND)
+        else:
+            r2 = _ask(s, system_prompt(s), turn_prompt(s, correction_ok, extra + " IMPORTANT: Pip must answer first."))
+            lines2 = _lines_from(s, r2)
+            if lines2 and lines2[0][0] == FRIEND:
+                r, lines = r2, lines2
 
     cat = r.get("safety", "on_task") if r else "unknown"
     log.info("turn: phase=%s turn=%d safety=%s", k, s.turns_in_phase, cat)
@@ -278,6 +309,10 @@ def handle_turn(s: Session, child_text: str) -> list:
 
     _vary_pip(s, lines)
     transition = _will_advance(s, k, r)
+    # Last few minutes: answer the kid, then finish the chat with one short talk (so the session ends on a success).
+    if (k in ("meet", "chat") and limit - elapsed <= 180 and not s.final_talk and not s.pip_mistake_pending):
+        s.final_talk = True
+        transition = True
     if transition:
         _drop_dangling_question(lines)
     pic = None
@@ -285,16 +320,15 @@ def handle_turn(s: Session, child_text: str) -> list:
     if key and key != s.last_picture and key in PICTURES:
         s.last_picture = key
         pic = {"emoji": PICTURES[key][0], "label": PICTURES[key][1]}
-    out = [_say(s, sp, t, picture=pic if i == 0 else None) for i, (sp, t) in enumerate(lines)] or [_say(s, *FALLBACK)]
+    out = [_say(s, sp, t, picture=pic if i == 0 else None) for i, (sp, t) in enumerate(lines)] or \
+        [_say(s, *FALLBACKS.get(k, FALLBACK))]
 
     # Time: a warning near the end, then a warm wrap-up (never a sudden cut).
     if not s.wrapping_up and k != "goodbye":
-        if elapsed > limit:
+        finishing_talk = k in ("plan", "stage", "question") and elapsed < limit + 150
+        if elapsed > limit and not finishing_talk:
             _drop_dangling_question_out(s, out)
             return _wrapup(s, out + [_say(s, COACH, "Oh, look at the time! That's all for today.")])
-        if elapsed > limit - WRAP_WARNING_SECONDS and k in ("meet", "chat") and not s.warned:
-            s.warned = True
-            out += _opener(s, "time_warning")
 
     if transition:
         if k == "stage" and r.get("step_done"):
@@ -309,7 +343,15 @@ def handle_turn(s: Session, child_text: str) -> list:
 
 
 def _drop_dangling_question_out(s: Session, out: list):
-    if out and out[-1]["text"].rstrip().endswith("?") and len(out) > 1:
+    """Remove a question that would be left hanging (whole line, or just the question sentence)."""
+    if not out or not out[-1]["text"].rstrip().endswith("?"):
+        return
+    parts = re.split(r"(?<=[.!?])\s+", out[-1]["text"].strip())
+    keep = [p for p in parts if not p.endswith("?")]
+    if keep:
+        out[-1]["text"] = " ".join(keep)
+        s.transcript[-1] = (s.transcript[-1][0], out[-1]["text"])
+    elif len(out) > 1:
         out.pop()
         s.transcript.pop()
 
@@ -333,7 +375,10 @@ def _will_advance(s: Session, k: str, r: dict) -> bool:
 
 def _advance(s: Session, k: str, r: dict, force: bool = False) -> list:
     out = []
-    if k == "meet":
+    if k in ("meet", "chat") and s.final_talk:
+        _go(s, "plan")
+        out += _opener(s, "final_talk")
+    elif k == "meet":
         _go(s, "chat")
         if not s.topic or force:
             out += _opener(s, "chat_again")
@@ -349,6 +394,8 @@ def _advance(s: Session, k: str, r: dict, force: bool = False) -> list:
         s.support_log.append(("giving the talk", min(3, max(int(r.get("support_used") or 0), s.help_level))))
         if did:
             s.talks += 1
+        if not did and s.final_talk:
+            return _wrapup(s, out)
         _go(s, "question" if did else "checkin")
         if did:
             q = _ask(s, system_prompt(s), pip_question_prompt(s), 0.9)
@@ -357,11 +404,19 @@ def _advance(s: Session, k: str, r: dict, force: bool = False) -> list:
         else:
             out += _opener(s, "checkin")
     elif k == "question":
+        if s.final_talk:
+            return _wrapup(s, out)
         _go(s, "checkin")
         out += _opener(s, "checkin")
     elif k == "checkin":
         keep = r.get("keep_going")
-        if keep is True:
+        if keep is True and (s.minutes * 60 - (time.time() - s.started)) <= 300:
+            s.final_talk = True                       # not enough time for a full round: one quick talk
+            s.round += 1
+            s.talk_topic = TALK_TOPICS[(s.round - 1) % len(TALK_TOPICS)]
+            _go(s, "plan")
+            out += _opener(s, "final_talk")
+        elif keep is True:
             s.round += 1
             topic, question = CHAT_TOPICS[(s.round - 2) % len(CHAT_TOPICS)]
             s.topic, s.pip_question = topic, question
@@ -391,6 +446,7 @@ def parent_summary(s: Session) -> dict:
         "end_reason": s.end_reason,
         "models": s.models,
         "errors": s.errors[-20:],
+        "stt_empty": s.stt_empty,
         "timing": _avg_timing(s),
     }
 
