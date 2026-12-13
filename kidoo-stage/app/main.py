@@ -191,7 +191,7 @@ async def turn(session_id: str = Form(...), audio: UploadFile = File(...),
         raise HTTPException(413, "Recording too long")
     t0 = time.perf_counter()
     try:
-        heard = await run_in_threadpool(llm.transcribe, data, audio.filename or "speech.webm")
+        heard = await run_in_threadpool(llm.transcribe, data, audio.filename or "speech.webm", engine.stt_hint(s))
     except Exception:
         heard = ""
     finally:

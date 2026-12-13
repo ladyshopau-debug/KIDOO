@@ -16,12 +16,19 @@ def client() -> Groq:
     return _client
 
 
-def transcribe(audio: bytes, filename: str = "speech.webm") -> str:
-    """Audio is sent to Groq and never written to disk here."""
-    r = client().audio.transcriptions.create(
-        file=(filename, audio), model=config.STT_MODEL, language="en", temperature=0.0,
-    )
-    return (r.text or "").strip()
+def transcribe(audio: bytes, filename: str = "speech.webm", prompt: str = "") -> str:
+    """Audio is sent to Groq and never written to disk here.
+
+    prompt: a little context (names, topic words) so Whisper spells them right ("dinosaurs", not "dissenters").
+    If Groq rejects the prompt, try once more without it.
+    """
+    kw = dict(file=(filename, audio), model=config.STT_MODEL, language="en", temperature=0.0)
+    if prompt:
+        try:
+            return (client().audio.transcriptions.create(prompt=prompt[:400], **kw).text or "").strip()
+        except Exception as e:  # noqa: BLE001
+            log.warning("transcribe with prompt failed (%s), retrying without", type(e).__name__)
+    return (client().audio.transcriptions.create(**kw).text or "").strip()
 
 
 def _call(model: str, system: str, user: str, temperature: float) -> dict:

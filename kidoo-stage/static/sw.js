@@ -1,5 +1,5 @@
 // Minimal service worker: lets Android install the app. Never caches /api calls.
-const CACHE = "kidoo-stage-v12";
+const CACHE = "kidoo-stage-v14";
 const SHELL = ["/manifest.json", "/icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {

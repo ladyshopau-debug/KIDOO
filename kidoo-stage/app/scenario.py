@@ -145,7 +145,13 @@ How to talk (very important):
 - Voice only: never ask the kid to point, look, read or write. Plain concrete words, no flowery metaphors.
 - Natural Aussie English, no baby talk. English only: if the kid uses another language or gets stuck, Miss Lily gives
   a short English sentence they could say.
-- The kid should feel they are GROWING, never that they are failing or worse than Pip.
+- The kid should feel they are GROWING, never that they are failing or worse than Pip. Never say "try again",
+  "not quite" or "that's wrong".
+- Pip asks simple, concrete questions a {age}-year-old would ask about what the kid just said ("What colour is it?").
+  Never abstract questions (like "what does your name mean to you?"). Pip never corrects or contradicts the kid, and
+  what Pip says must be true (a triceratops IS a dinosaur). If Pip didn't understand, Pip asks ("Who's that?").
+- Mix it up: don't ask the kid to "ask Pip a question" more than twice in a row; let Pip share or ask instead.
+- If the kid says their name is different, use the new name from now on and say sorry in a few words.
 
 Rules you always follow:
 - First name only. Never ask surname, which school, where they live, phone numbers or family details.
@@ -158,13 +164,14 @@ JSON_SPEC = ('Reply ONLY with JSON: {'
              '"safety": "on_task" | "off_topic" | "unsafe" | "distress", '
              '"wants_to_stop": true/false (the kid clearly wants to finish or leave now), '
              '"lines": [{"who": "teacher" or "pip", "say": "..."}], '
-             '"kid_name": "first name or null", "topic": "short topic or null", '
+             '"kid_name": "the kid\'s first name or null (if the kid corrects their name, the NEW name)", "topic": "short topic or null", '
              '"step_done": true/false, "support_used": 0-3, "keep_going": true/false/null, '
              '"corrected": true/false, "pip_mistake": "the exact wrong sentence Pip said, or null", '
              '"kid_skills": ["started_conversation" | "asked_question" | "full_answer" | "reacted_to_pip" — only what the kid did in their LAST message]}')
 
 SAFETY_GUIDE = """Safety label for the kid's LAST message:
-- "on_task": answers, chats, asks Pip or Miss Lily about kid-friendly things, is silly, or says "yes"/"I don't know". Be generous.
+- "on_task": answers, chats, asks Pip or Miss Lily about kid-friendly things, is silly, unclear, mumbled or misheard,
+  or says "yes"/"I don't know". Be generous: unclear words are NOT off_topic — kindly check what they meant.
 - "off_topic": asks about adult or sensitive things (news, real violence, money, adult relationships, risky activities).
 - "unsafe": rude, sexual, violent or asks for something dangerous.
 - "distress": the kid seems genuinely sad, frightened, hurt or unsafe in real life, or mentions someone hurting them.
@@ -182,6 +189,9 @@ class Session:
     day_part: str = "today"
     final_talk: bool = False                          # last few minutes: one short talk, then wrap up
     stt_empty: int = 0
+    hour: int | None = None
+    resume_phase: str | None = None
+    sticker_given: bool = False
     pending_voice: dict = field(default_factory=dict)
     phase_key: str = "meet"
     turns_in_phase: int = 0
@@ -255,8 +265,9 @@ def phase_task(s: Session, extra: str = "") -> str:
         t = ("PHASE: getting to know each other. Pip chats (name, kinder or school, something they like); Miss Lily guides. ")
         if s.kid_name:
             t += f"You already know the kid's name ({s.kid_name}). NEVER ask it again and never restart introductions. "
-        t += ("When you know their name and something they like, set step_done=true and topic, and make the LAST line "
-              "Miss Lily announcing chat time (no question)." if can_finish else "step_done=false.")
+        t += ("When you know their name and something they like, set step_done=true and topic. Keep chatting naturally: "
+              "the LAST line is Pip asking one easy question about that thing (never announce 'chat time')."
+              if can_finish else "step_done=false.")
     elif k == "chat":
         t = (f"PHASE: chat time (round {s.round}). Topic: {s.topic or 'something the kid likes'}. A real back-and-forth "
              f"between {name} and Pip as equals: about half the lines are Pip's (sharing, asking, answering). Miss Lily only "
@@ -265,15 +276,23 @@ def phase_task(s: Session, extra: str = "") -> str:
               "(a statement, no question)." if can_finish else "step_done=false.")
     elif k == "plan":
         t = (f"PHASE: getting ready for a short talk to the class about {s.talk_topic}. Goal: {talk_goal(s)}. "
-             "Miss Lily helps one part at a time, starting with 'Hi everyone, today I'm going to tell you about...'. "
+             "Steps: (1) WHAT the kid will say comes from the KID: Miss Lily asks what it is / one thing about it. "
+             "Use only the kid's own words and ideas — never invent their thing (if they said 'racing car', it's a racing "
+             "car). If they have no idea, offer two simple choices ('Is it big or small?'). (2) Miss Lily puts the kid's "
+             f"words into a short talk, e.g. {talk_example(s)}, says it once, and asks the kid to say it with her. "
+             "Keep the talk short and simple. Don't make the kid learn a long opening sentence. "
              f"{HELP_TEXT[s.help_level]} Set support_used to the help level you used. "
-             "step_done=true when the kid has said (alone or with help) a first sentence and at least one thing; then end "
-             "with something encouraging and NO question (the class is about to listen).")
+             "step_done=true when the kid has said their talk once (alone or with help) and it includes WHAT their thing "
+             "is; then end with something encouraging and NO question (the class is about to listen). "
+             "Pip may show an example only about a DIFFERENT thing of Pip's own, never the kid's thing.")
     elif k == "stage":
-        t = (f"PHASE: the kid gives the talk to the class now (topic: {s.talk_topic}). Did the kid actually say at least one "
-             "sentence of a talk (any help counts)? If YES: step_done=true; Miss Lily reacts like the class loved it and "
-             "mentions exactly one thing they really said (no question). If NO: step_done=false; respond kindly to what "
-             f"they said, then {HELP_TEXT[s.help_level]} Never pretend they said something they didn't.")
+        t = (f"PHASE: the kid gives the talk to the class now (topic: {s.talk_topic}). It counts only if the kid said WHAT "
+             "their thing is or something about it (any help counts). Just 'Hi everyone, today I'm going to tell you about "
+             "my favourite food' is NOT a talk yet: then Miss Lily smiles and asks 'And what is it?'. If it counts: "
+             "step_done=true; Miss Lily reacts like the class loved it and mentions exactly one thing they really said "
+             "(no question). If not: step_done=false; respond kindly, then "
+             f"{HELP_TEXT[s.help_level]} Never pretend they said something they didn't. If the kid's words look strange, "
+             "it's probably the computer mishearing: don't make the kid repeat it again and again — say it together.")
     elif k == "question":
         t = "PHASE: the kid just answered Pip's question. Pip reacts like a kid, then Miss Lily says one warm line (no question). step_done=true."
     elif k == "checkin":
@@ -294,16 +313,30 @@ def turn_prompt(s: Session, correction_allowed: bool, extra: str = "") -> str:
             f"{SAFETY_GUIDE}\n\n{JSON_SPEC}")
 
 
+MISTAKE_HELP = {
+    1: "Help level 1: point only at the wrong word, without the answer: \"Pip said 'I has'. What should Pip say instead?\"",
+    2: "Help level 2: give two choices, without saying which is right: \"Is it 'I has' or 'I have'?\"",
+    3: "Help level 3: Miss Lily says the correct sentence and everyone says it together; then Pip thanks the kid. step_done=true.",
+}
+
+
+def talk_example(s) -> str:
+    if s.age <= 5 or s.round == 1:
+        return "'Hi everyone! My favourite food is pizza. It's cheesy.'"
+    return "'Hi everyone! Today I'm going to tell you about my favourite food. It's pizza. It's cheesy and I have it on Fridays.'"
+
+
 PIP_MISTAKE_NOW = ("SPECIAL THIS TURN (learning by teaching): Pip's line contains ONE simple, obvious grammar mistake about "
                    "the topic (like 'Me go to the park yesterday' or 'I has a big dog'). Then Miss Lily asks {name} kindly: "
                    "'Did you hear Pip's little mistake? How should Pip say it?' Miss Lily must NOT say the correct sentence "
                    "herself — {name} tries first. Put Pip's wrong sentence in pip_mistake.")
 PIP_MISTAKE_FOLLOW = ("SPECIAL THIS TURN: {name} was asked to help fix Pip's mistake: \"{mistake}\". "
-                      "If the kid's fix is right or close: Miss Lily says 'Yes! Let's all say it together:' plus the correct "
-                      "sentence, then Pip says the correct sentence and thanks {name} for helping ('Thanks {name}, you helped "
-                      "me!'). "
-                      "step_done=true. If not: {help} Keep it light and fun — it's Pip's mistake, not the kid's. "
-                      "support_used = the help level used.")
+                      "If the kid fixed the wrong word — even with different words (e.g. 'I went to the park and it was "
+                      "fun') — it counts: Miss Lily says 'Yes! Let's all say it together:' plus the correct sentence, then "
+                      "Pip says it and thanks {name} ('Thanks {name}, you helped me!'). step_done=true. Never ask the kid to "
+                      "say it again after that. "
+                      "If the kid didn't fix it yet ('yes', 'I don't know', something else): {help} Keep it light and fun — "
+                      "it's Pip's mistake, not the kid's. support_used = the help level used.")
 
 
 def pip_question_prompt(s: Session) -> str:
@@ -332,8 +365,8 @@ def wrapup_prompt(s: Session) -> str:
 
 
 PHASE_OPENERS = {
-    "plan": [(COACH, "Now it's talk time! {name_comma}today you're going to tell the class about {talk_topic}. "
-                     "Let's get ready together. How could you start?")],
+    "plan": [(COACH, "Now it's talk time! {name_comma}you're going to tell the class about {talk_topic}. "
+                     "First, what do you want to tell them about it?")],
     "stage": [(COACH, "Everyone's sitting on the mat, ready to listen. Take a big breath. Off you go!")],
     "checkin": [(COACH, "{name_comma}you did some great work. Do you want to keep going, or is that enough for today?")],
     "chat_again": [(COACH, "Let's have a chat! Pip, why don't you ask {name_or_them} what they like doing?"),
@@ -344,6 +377,10 @@ PHASE_OPENERS = {
     "goodbye": [(FRIEND, "Bye{name_space}! That was fun today.")],
     "time_warning": [(COACH, "We've only got a couple of minutes left, so let's finish up soon.")],
     "final_talk": [(COACH, "We've only got a few minutes left, so let's finish with one quick talk! "
-                           "{name_comma}tell the class one thing about {talk_topic}. How could you start?")],
+                           "{name_comma}what's one thing you can tell the class about {talk_topic}?")],
+    "bye_check": [(COACH, "Did you say bye{name_space}? Do you want to keep going?")],
+    "resume": [(COACH, "Okay, let's keep going! This time let's chat about {topic}. Pip, do you want to start?"),
+               (FRIEND, "{pip_question}")],
+    "no_time": [(COACH, "I love that you want more! We're out of time today, so let's do more next time.")],
     "stop_ack": [(COACH, "Okay{name_space}, let's finish for today.")],
 }

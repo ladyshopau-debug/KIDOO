@@ -10,7 +10,7 @@ import uuid
 from . import safety
 from . import llm as llm_module
 from .pictures import PICTURES, find_picture
-from .scenario import (COACH, FRIEND, FALLBACK, FALLBACKS, opening, greeting, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE, CLOSING_LINE,
+from .scenario import (COACH, FRIEND, FALLBACK, FALLBACKS, opening, greeting, MISTAKE_HELP, REDIRECT_LINE, UNSAFE_LINE, DISTRESS_LINE, RETRY_LINE, CLOSING_LINE,
                        SAFE_PAUSE_LINE, OPENING, PHASE_OPENERS, CORRECTION_GAP, WRAP_WARNING_SECONDS, CHAT_TOPICS,
                        TALK_TOPICS, SKILL_KEYS, HELP_TEXT, PIP_MISTAKE_NOW, PIP_MISTAKE_FOLLOW, Session, min_turns,
                        max_turns, line_words, system_prompt, turn_prompt, pip_question_prompt, wrapup_prompt)
@@ -25,6 +25,13 @@ QUESTION_START = re.compile(r"^(what|why|how|where|when|who|which|do|does|did|ca
 GREETING = re.compile(r"\b(hi|hello|hey|g'?day|good morning|my name is|i'?m [a-z]+)\b", re.I)
 YES_RE = re.compile(r"^\W*(yes|yeah|yep|yup|ok|okay|keep going|more|again|continue|let'?s keep going|i want more)\b", re.I)
 NO_RE = re.compile(r"^\W*(no|nope|nah|enough|stop|finish|i'?m done|that'?s enough|no thanks)\b", re.I)
+KEEP_RE = re.compile(r"\b(keep going|keep playing|keep talking|(want|wanna) (to )?(talk |do |play |chat )?(some )?more|"
+                     r"do more|play more|talk more|more please|play again|again please|not finished|"
+                     r"don'?t (want to )?stop|not stop|wanna keep)\b|^\W*more\W*$", re.I)
+NAME_FIX = re.compile(r"\b(?:i'?m|i am|my name is|my name'?s|call me)\s+([A-Za-z][A-Za-z'-]+)", re.I)
+NOT_A_NAME = {"not", "a", "an", "going", "good", "fine", "ok", "okay", "five", "seven", "here", "done", "finished",
+              "enough", "sorry", "happy", "sad", "tired", "playing", "the", "so", "very", "just", "still", "big",
+              "little", "pip", "lily", "miss", "my", "his", "her", "your", "mum", "mom", "dad", "brother", "sister"}
 INTERJECTION = re.compile(r"^(cool|wow|whoa|awesome|yay|nice|ooh)\b[,!.]*\s*([A-Z][a-z]+[,!.]\s*)?", re.I)
 
 
@@ -88,6 +95,7 @@ def new_session(age: int, minutes: int = 20, gender: str = "girl", history=None,
     s.history = [h for h in (history or []) if isinstance(h, dict)][-6:]
     s.talk_topic = TALK_TOPICS[0]
     s.day_part = greeting(hour)[1]
+    s.hour = hour
     return s, [_say(s, sp, t) for sp, t in opening(hour)]
 
 
@@ -199,8 +207,11 @@ def _wrapup(s: Session, lead_in: list | None = None) -> list:
     a = r.get("analysis") if isinstance(r.get("analysis"), dict) else {}
     s.analysis = {k: str(a.get(k) or "")[:600] for k in ("strengths", "needed_help", "trend", "next_goal")}
     s.wrapping_up = True
-    out += _opener(s, "sticker")
-    out[-1]["event"] = "sticker"
+    s.resume_phase = None
+    if not s.sticker_given:
+        s.sticker_given = True
+        out += _opener(s, "sticker")
+        out[-1]["event"] = "sticker"
     _go(s, "goodbye")
     return out + _opener(s, "goodbye")
 
@@ -216,7 +227,7 @@ def handle_turn(s: Session, child_text: str) -> list:
         return [_say(s, COACH, CLOSING_LINE.format(**_names(s)), event="end")]
 
     text = (child_text or "").strip()
-    if safety.is_empty_or_noise(text):
+    if safety.is_empty_or_noise(text) and not (s.phase_key == "goodbye" and BYE.search(text)):
         return [line(COACH, RETRY_LINE)]
 
     s.transcript.append(("child", text))
@@ -227,6 +238,15 @@ def handle_turn(s: Session, child_text: str) -> list:
     if safety.is_distress(text):
         _end(s, "parent_needed")
         return [_say(s, COACH, DISTRESS_LINE, event="parent_needed")]
+    _fix_name(s, text)                    # "I'm not Elizabeth, I'm Ryan" — before any closing line uses the name
+
+    # Goodbye, but the kid wants more: keep going if there's time.
+    if k == "goodbye" and KEEP_RE.search(text) and s.end_reason != "stop":
+        if limit - elapsed > 180:
+            s.wrapping_up = False
+            s.final_talk = False
+            return _new_round(s, "resume")
+        return _opener(s, "no_time") + [_say(s, COACH, "Can you say bye to Pip?")]
 
     # Goodbye: end on "bye" (or a second "stop").
     if k == "goodbye" and (BYE.search(text) or STOP.search(text)):
@@ -234,21 +254,29 @@ def handle_turn(s: Session, child_text: str) -> list:
         return [_say(s, COACH, CLOSING_LINE.format(**_names(s)), event="end")]
 
     # The kid wants to stop: finish warmly right now, in any phase.
-    if k != "goodbye" and (STOP.search(text) or (BYE.search(text) and k not in ("meet",))):
+    if k != "goodbye" and STOP.search(text) and not KEEP_RE.search(text):
+        s.end_reason = "stop"
         return _wrapup(s, _opener(s, "stop_ack"))
+    # "Bye" in the middle of a chat (often just a passing word): ask first, with the 👍 / 🛑 buttons.
+    # (Not during the talk: kids often end a talk with "bye!")
+    if k in ("chat", "plan") and BYE.search(text) and not s.pip_mistake_pending:
+        s.resume_phase = k
+        _go(s, "checkin")
+        return _opener(s, "bye_check")
 
-    # Check-in: a plain yes/no (or a tap on the 👍 / 🛑 buttons) needs no AI.
+    # Check-in: a plain yes/no (or a tap on the 👍 / 🛑 buttons) needs no AI. "Keep going" is checked first,
+    # so "No, keep going!" means keep going.
     if k == "checkin":
+        if KEEP_RE.search(text) or YES_RE.search(text):
+            return _advance(s, k, {"keep_going": True})
         if NO_RE.search(text):
             return _wrapup(s, [])
-        if YES_RE.search(text):
-            return _advance(s, k, {"keep_going": True})
 
     # Build the instruction for this turn.
     extra = ""
     if k == "chat" and s.pip_mistake_pending:
         extra = PIP_MISTAKE_FOLLOW.format(name=s.kid_name or "the kid", mistake=s.pip_mistake_pending,
-                                          help=HELP_TEXT[min(3, s.mistake_turns + 1)])
+                                          help=MISTAKE_HELP[min(3, s.mistake_turns + 1)])
     elif (k == "chat" and s.turns_in_phase == 2 and s.pip_mistakes < (1 if s.round == 1 else 2)
           and s.kid_name):
         extra = PIP_MISTAKE_NOW.format(name=s.kid_name)
@@ -277,6 +305,7 @@ def handle_turn(s: Session, child_text: str) -> list:
         _end(s, "parent_needed")
         return [_say(s, COACH, DISTRESS_LINE, event="parent_needed")]
     if r.get("wants_to_stop") is True and k not in ("goodbye", "checkin"):
+        s.end_reason = "stop"
         return _wrapup(s, _opener(s, "stop_ack"))
     if not r:
         # The AI didn't answer at all: say something safe, never an unchecked line.
@@ -288,7 +317,8 @@ def handle_turn(s: Session, child_text: str) -> list:
         return out
 
     # On task.
-    s.kid_name = s.kid_name or _clean_name(r.get("kid_name"))
+    if not s.kid_name:                     # later name changes only come from the kid's own words (_fix_name)
+        s.kid_name = _clean_name(r.get("kid_name"))
     if k in ("meet", "chat") and not s.topic:
         s.topic = _clean_topic(r.get("topic"))
     if r.get("corrected") and correction_ok:
@@ -301,7 +331,7 @@ def handle_turn(s: Session, child_text: str) -> list:
             s.pip_mistake_pending = str(r.get("pip_mistake"))[:120]
             s.pip_mistakes += 1
             s.mistake_turns = 0
-    elif s.pip_mistake_pending and k == "chat":
+    elif s.pip_mistake_pending and k == "chat" and "SPECIAL THIS TURN:" in extra:
         s.mistake_turns += 1
         if r.get("step_done") or s.mistake_turns >= 3:
             s.support_log.append(("fixing Pip's mistake", min(3, max(int(r.get("support_used") or 0), s.mistake_turns - 1))))
@@ -313,7 +343,7 @@ def handle_turn(s: Session, child_text: str) -> list:
     if (k in ("meet", "chat") and limit - elapsed <= 180 and not s.final_talk and not s.pip_mistake_pending):
         s.final_talk = True
         transition = True
-    if transition:
+    if transition and (k != "meet" or s.final_talk or not s.topic):   # meet → chat is one conversation: the question stays
         _drop_dangling_question(lines)
     pic = None
     key = find_picture(text, *(t for _, t in lines))
@@ -340,6 +370,48 @@ def handle_turn(s: Session, child_text: str) -> list:
         _end(s, "finished")
         out.append(_say(s, COACH, CLOSING_LINE.format(**_names(s)), event="end"))
     return out
+
+
+def stt_hint(s: Session) -> str:
+    """Words the speech recogniser should expect right now (Whisper 'prompt')."""
+    words = ["Pip", "Miss Lily"] + ([s.kid_name] if s.kid_name else []) + \
+            [w for w in (s.topic, s.talk_topic) if w]
+    return f"A {s.age}-year-old child talking with {', '.join(words)}."
+
+
+RESUME_LINES = {"chat": (FRIEND, "Yay! So what else do you like doing?"),
+                "plan": (COACH, "So, what do you want to tell the class?")}
+
+
+def _new_round(s: Session, opener: str) -> list:
+    s.round += 1
+    topic, question = CHAT_TOPICS[(s.round - 2) % len(CHAT_TOPICS)]
+    s.topic, s.pip_question = topic, question
+    s.talk_topic = TALK_TOPICS[(s.round - 1) % len(TALK_TOPICS)]
+    _go(s, "chat")
+    return _opener(s, opener)
+
+
+def _fix_name(s: Session, text: str) -> bool:
+    """'I'm not Elizabeth, I'm Ryan' / 'Elizabeth, I'm Ryan' / 'My name is Ryan' → use the new name from now on.
+
+    'I'm Batman', 'I'm happy' or 'It's Pizza' never rename the kid: 'I'm X' only counts when the kid also says the old
+    name (correcting it) or says 'my name is'.
+    """
+    if not s.kid_name:
+        return False
+    low = text.lower()
+    old = s.kid_name.lower()
+    mentions_old = re.search(rf"\b{re.escape(old)}\b", low) is not None
+    for m in NAME_FIX.finditer(text):
+        w = re.sub(r"'s$", "", m.group(1)).strip("'-")
+        if len(w) < 2 or w.lower() in NOT_A_NAME or w.lower() == old:
+            continue
+        explicit = re.match(r"(my name is|my name'?s|call me)", m.group(0), re.I)
+        if explicit or (mentions_old and w[0].isupper()):
+            s.kid_name = w[:15].capitalize()
+            return True
+    return False
 
 
 def _drop_dangling_question_out(s: Session, out: list):
@@ -383,6 +455,8 @@ def _advance(s: Session, k: str, r: dict, force: bool = False) -> list:
         if not s.topic or force:
             out += _opener(s, "chat_again")
     elif k == "chat":
+        if s.round == 1 and s.topic:
+            s.talk_topic = s.topic           # first talk: what the kid already loves (follow the child's lead)
         _go(s, "plan")
         out += _opener(s, "plan")
     elif k == "plan":
@@ -412,17 +486,17 @@ def _advance(s: Session, k: str, r: dict, force: bool = False) -> list:
         keep = r.get("keep_going")
         if keep is True and (s.minutes * 60 - (time.time() - s.started)) <= 300:
             s.final_talk = True                       # not enough time for a full round: one quick talk
+            s.resume_phase = None
             s.round += 1
             s.talk_topic = TALK_TOPICS[(s.round - 1) % len(TALK_TOPICS)]
             _go(s, "plan")
             out += _opener(s, "final_talk")
+        elif keep is True and s.resume_phase:
+            back, s.resume_phase = s.resume_phase, None
+            _go(s, back)
+            out += [_say(s, COACH, "Great, let's keep going!"), _say(s, *RESUME_LINES[back])]
         elif keep is True:
-            s.round += 1
-            topic, question = CHAT_TOPICS[(s.round - 2) % len(CHAT_TOPICS)]
-            s.topic, s.pip_question = topic, question
-            s.talk_topic = TALK_TOPICS[(s.round - 1) % len(TALK_TOPICS)]
-            _go(s, "chat")
-            out += _opener(s, "new_topic")
+            out += _new_round(s, "new_topic")
         else:
             return _wrapup(s, out)
     return out
@@ -447,6 +521,7 @@ def parent_summary(s: Session) -> dict:
         "models": s.models,
         "errors": s.errors[-20:],
         "stt_empty": s.stt_empty,
+        "phone_hour": s.hour,
         "timing": _avg_timing(s),
     }
 

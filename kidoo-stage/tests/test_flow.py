@@ -82,7 +82,7 @@ def test_full_session_with_pip_mistake_and_goodbye(fake):
     engine.handle_turn(s, "I went to the park yesterday")           # kid fixes it
     assert s.pip_mistake_pending is None and s.support_log[-1][0] == "fixing Pip's mistake"
     engine.handle_turn(s, "yeah")                                   # chat turn 4 → plan
-    assert s.phase_key == "plan" and s.talk_topic == "your favourite toy"
+    assert s.phase_key == "plan" and s.talk_topic == "the park"      # first talk: what the kid already loves
     engine.handle_turn(s, "Hi everyone, today I'm going to tell you about my toy")   # plan → stage
     assert s.phase_key == "stage"
     out = engine.handle_turn(s, "Hi everyone, my toy is a red car. It goes fast.")     # stage → question
@@ -255,6 +255,77 @@ def test_checkin_plain_yes_no_needs_no_ai(fake):
     assert s2.phase_key == "goodbye"
 
 
+def test_name_correction_is_used_everywhere(fake):
+    fake.name = "Elizabeth"
+    s, _ = engine.new_session(5, gender="boy")
+    engine.handle_turn(s, "Elizabeth?")
+    assert s.kid_name == "Elizabeth"
+    fake.name = "Elizabeth"                       # even if the AI keeps the old name…
+    engine.handle_turn(s, "I'm not Elizabeth. I'm Ryan.")
+    assert s.kid_name == "Ryan"                  # …the kid's correction wins
+    s2, _ = engine.new_session(5); s2.kid_name = "Elizabeth"; s2.phase_key = "goodbye"
+    engine.handle_turn(s2, "Elizabeth, I'm Ryan.")
+    assert s2.kid_name == "Ryan"
+    s3, _ = engine.new_session(5); s3.kid_name = "Ryan"; s3.phase_key = "chat"
+    engine.handle_turn(s3, "I'm going to the park, I'm happy")
+    assert s3.kid_name == "Ryan"                 # ordinary sentences don't change the name
+
+
+def test_bye_mid_chat_asks_first(fake):
+    s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.phase_key = "chat"
+    out = engine.handle_turn(s, "Come on. Come on. Bye. I know")
+    assert s.phase_key == "checkin" and "keep going" in out[0]["text"] and not s.wrapping_up
+
+
+def test_goodbye_but_wants_to_keep_going(fake):
+    s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.phase_key = "chat"
+    engine._wrapup(s)
+    assert s.phase_key == "goodbye"
+    out = engine.handle_turn(s, "No, I want to keep going. Keep going.")
+    assert s.phase_key == "chat" and s.round == 2 and not s.wrapping_up and out[-1]["speaker"] == FRIEND
+    s2, _ = engine.new_session(5); s2.phase_key = "chat"
+    s2.started = time.time() - (20 * 60 - 60)
+    engine._wrapup(s2)
+    out = engine.handle_turn(s2, "I want to do more")
+    assert s2.phase_key == "goodbye" and "next time" in out[0]["text"]
+
+
+def test_meet_to_chat_keeps_the_question(fake):
+    fake.lines = [{"who": "pip", "say": "Racing cars are fun! What colour is yours?"}]
+    s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.turns_in_phase = 2
+    out = engine.handle_turn(s, "I like my racing car")
+    assert s.phase_key == "chat" and out[-1]["text"].endswith("?")
+
+
+def test_mistake_help_points_at_word_not_answer(fake):
+    fake.done = False
+    s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.phase_key = "chat"
+    s.pip_mistake_pending = "I has a name that means brave."
+    engine.handle_turn(s, "Yes.")
+    assert "point only at the wrong word" in fake.calls[-1] and "even with different words" in fake.calls[-1]
+
+
+def test_talk_prep_uses_kids_own_words_and_stage_needs_content(fake):
+    s, _ = engine.new_session(5); s.phase_key = "plan"; s.talk_topic = "your favourite food"
+    engine.handle_turn(s, "pizza")
+    assert "never invent their thing" in fake.calls[-1]
+    s.phase_key, fake.done = "stage", False
+    engine.handle_turn(s, "Hi everyone today I'm going to tell you about my favourite food")
+    assert "is NOT a talk yet" in fake.calls[-1] and "try again" in system_prompt(s)
+
+
+def test_off_topic_not_for_unclear_words(fake):
+    s, _ = engine.new_session(5); s.phase_key = "chat"
+    engine.handle_turn(s, "This is Brian.")
+    assert "unclear words are NOT off_topic" in fake.calls[-1]
+
+
+def test_speech_hint_has_name_and_topic(fake):
+    s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.topic = "dinosaurs"
+    h = engine.stt_hint(s)
+    assert "Ryan" in h and "dinosaurs" in h and "Pip" in h and len(h) < 400
+
+
 def test_greeting_matches_time_of_day(fake):
     _, first = engine.new_session(7, hour=15)
     assert first[0]["text"].startswith("Good afternoon")
@@ -309,7 +380,7 @@ def test_api_flow(fake, monkeypatch):
     async def fake_speak(text, speaker, age=7, gender="girl"):
         calls.append(text); return "A"
     monkeypatch.setattr(tts, "speak", fake_speak)
-    monkeypatch.setattr(main.llm, "transcribe", lambda data, name: "I'm Ryan")
+    monkeypatch.setattr(main.llm, "transcribe", lambda data, name, prompt="": "I'm Ryan")
     monkeypatch.setattr(main.config, "APP_PASSWORD", "test-pw")
     main._VOICE_CACHE.clear()
     c = TestClient(main.app)
@@ -338,3 +409,77 @@ def test_api_flow(fake, monkeypatch):
     assert "warnings" in cfg
     page = c.get("/")
     assert page.status_code == 200 and "no-cache" in page.headers.get("cache-control", "")
+
+
+# ---- review round (v13) ----
+def test_topic_words_never_become_the_name(fake):
+    for said in ["It's Pizza!", "It's Bluey.", "I'm Batman", "I'm Spider-Man!", "It's Tuesday", "It's Pip's turn.",
+                 "It's Miss Lily", "I'm not Elizabeth, it's my brother", "My friend Sam likes dinosaurs"]:
+        fake.name = "Sam"
+        s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.phase_key = "chat"; fake.done = False
+        engine.handle_turn(s, said)
+        assert s.kid_name == "Ryan", said
+    s, _ = engine.new_session(5); s.kid_name = "Elizabeth"; s.phase_key = "chat"
+    engine.handle_turn(s, "My name is Ryan")
+    assert s.kid_name == "Ryan"
+
+
+def test_name_fixed_even_when_saying_bye_or_stop(fake):
+    s, _ = engine.new_session(5); s.kid_name = "Elizabeth"; s.phase_key = "goodbye"
+    out = engine.handle_turn(s, "I'm not Elizabeth, I'm Ryan. Bye!")
+    assert s.ended and "Ryan" in out[-1]["text"]
+    s, _ = engine.new_session(5); s.kid_name = "Elizabeth"; s.phase_key = "chat"
+    engine.handle_turn(s, "I'm not Elizabeth, I'm Ryan. I want to stop.")
+    assert s.kid_name == "Ryan" and s.phase_key == "goodbye"
+
+
+def test_bye_check_answers(fake):
+    for answer, phase in [("No, keep going!", "chat"), ("Yes", "chat"), ("no", "goodbye"), ("keep going", "chat")]:
+        s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.phase_key = "chat"
+        engine.handle_turn(s, "bye bye Pip")
+        assert s.phase_key == "checkin"
+        out = engine.handle_turn(s, answer)
+        assert s.phase_key == phase, answer
+        if phase == "chat":
+            assert s.round == 1 and out[-1]["text"].endswith("?")    # back where they were, not a new round
+
+
+def test_bye_at_end_of_talk_keeps_the_talk(fake):
+    s, _ = engine.new_session(5); s.phase_key = "stage"
+    out = engine.handle_turn(s, "My favourite food is pizza. It's cheesy. Bye!")
+    assert s.talks == 1 and s.phase_key == "question" and out[0]["event"] == "clap"
+
+
+def test_lone_bye_in_goodbye_is_not_noise(fake):
+    s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.phase_key = "goodbye"
+    engine.handle_turn(s, "Bye.")
+    assert s.ended
+
+
+def test_dont_stop_and_other_keep_phrases(fake):
+    s, _ = engine.new_session(5); s.phase_key = "chat"; fake.done = False
+    engine.handle_turn(s, "Don't stop!")
+    assert s.phase_key == "chat"
+    for said in ["I want more", "Can we play again?", "More!", "I wanna keep playing", "Let's play more"]:
+        s, _ = engine.new_session(5); s.phase_key = "chat"
+        engine._wrapup(s)
+        engine.handle_turn(s, said)
+        assert s.phase_key == "chat", said
+
+
+def test_meet_cap_without_topic_has_one_question(fake):
+    fake.done, fake.topic = False, None
+    fake.lines = [{"who": "pip", "say": "Do you have a pet?"}]
+    s, _ = engine.new_session(5); s.kid_name = "Ryan"; s.turns_in_phase = 5
+    out = engine.handle_turn(s, "hmm")
+    assert s.phase_key == "chat" and not any("pet" in l["text"] for l in out)   # no question left hanging
+
+
+def test_resume_after_goodbye_one_sticker_and_full_rounds(fake):
+    s, _ = engine.new_session(5); s.phase_key = "chat"; s.final_talk = True
+    out = engine._wrapup(s)
+    assert sum(1 for l in out if l.get("event") == "sticker") == 1
+    engine.handle_turn(s, "keep going")
+    assert not s.final_talk
+    out = engine._wrapup(s)
+    assert not any(l.get("event") == "sticker" for l in out)

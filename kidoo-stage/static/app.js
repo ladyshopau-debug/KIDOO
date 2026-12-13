@@ -600,10 +600,11 @@
     clientErrors = [];
 
     reportText = buildReport(sum, prof, sup, an, errs);
-    reportForEmail = reportText.length > 6000
-      ? reportText.slice(0, reportText.indexOf("--- The whole conversation ---")) +
-        "--- The whole conversation ---\n(Too long for an email link — use “Share…” in the app to send the full conversation.)\n"
-      : reportText;
+    // Email links on Android break when they are long, so the email gets the short part;
+    // the whole report (with the conversation) is copied, ready to paste, or sent with "Share…".
+    const cut = reportText.indexOf("--- The whole conversation ---");
+    reportForEmail = (cut > 0 ? reportText.slice(0, cut) : reportText).slice(0, 1700) +
+      "\n(The whole conversation is too long for an email link. To send it too, use “📤 Share…” in the app.)\n";
     if (prof && prof.keepReports) {
       prof.reports = [...(prof.reports || []), { d: new Date().toLocaleString(), text: reportText }].slice(-20);
     }
@@ -647,17 +648,28 @@
     L.push("--- Diagnostics ---");
     L.push($("sum-timing").textContent || "");
     L.push($("sum-models").textContent || "");
+    if (sum.phone_hour !== undefined && sum.phone_hour !== null) L.push(`Phone time at start: ${sum.phone_hour}:00`);
     errs.forEach((e) => L.push("• " + e));
     L.push("");
     L.push("How Kidoo teaches: social-skills training (explain → model → practise → feedback → real-life practice), inspired by Hanen's Observe-Wait-Listen and least-to-most prompting. Not a therapy or diagnostic tool.");
     return L.join("\n");
   }
 
-  $("send-email").onclick = () => {
+  $("send-email").onclick = async () => {
     const prof = current();
     const to = prof && prof.email ? encodeURIComponent(prof.email) : "";
     const subject = encodeURIComponent(`Kidoo Class report — ${new Date().toLocaleDateString()}`);
-    window.location.href = `mailto:${to}?subject=${subject}&body=${encodeURIComponent(reportForEmail)}`;
+    let copied = false;
+    try { await navigator.clipboard.writeText(reportText); copied = true; } catch {}
+    const a = document.createElement("a");          // a real link opens the email app more reliably than location.href
+    a.href = `mailto:${to}?subject=${subject}&body=${encodeURIComponent(reportForEmail)}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => {
+      if (document.visibilityState === "visible") {
+        $("copy-msg").textContent = "Email app didn't open? Tap “📤 Share…” and choose Gmail." +
+          (copied ? " (The whole report is also copied — you can paste it into an email.)" : "");
+      }
+    }, 2500);
   };
   $("send-share").onclick = async () => {
     try {
